@@ -1310,15 +1310,15 @@ function onTraced(m) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recipes: everything that makes the code on screen, as the page's address (#etqr=1&link=...). Opening
+// Recipes: everything that makes the code on screen, as the page's address (#tessera=1&link=...). Opening
 // it, or pasting it into the link field of any copy of this page, makes the same code again. Only text
 // that starts so, or an address whose # part does, is a recipe: a link of its own never is.
 
 let recipeNote = null;                         // said once, with the code a recipe asked for
 const recipePart = (text) => {
   const t = String(text || '').trim();
-  if (t.startsWith('etqr=1&')) return t;
-  const at = t.indexOf('#etqr=1&');
+  if (t.startsWith('tessera=1&')) return t;
+  const at = t.indexOf('#tessera=1&');
   return at >= 0 && !/\s/.test(t) ? t.slice(at + 1) : null;
 };
 const isRecipe = (text) => { const r = recipePart(text); return !!r && new URLSearchParams(r).has('link'); };
@@ -1326,7 +1326,7 @@ function recipeOf() {
   if (!cur || !cur.code) return '';
   const p = new URLSearchParams();
   const kind = picKind();
-  p.set('etqr', '1');
+  p.set('tessera', '1');
   p.set('ev', String(state.engine));
   p.set('link', cur.text);
   p.set('pic', kind);

@@ -200,6 +200,7 @@ await step('the recipe: the address holds it, and opening it makes the same code
   await until(page, () => document.querySelector('#fReads').textContent === 'https://example.com/visit');
   await page.waitForTimeout(1700);                                   // the address is written after a pause
   const url = page.url(), id = await page.textContent('#fId');
+  assert.match(url, /#tessera=1&/);
   assert.match(url, /pic=words/);
   const p2 = await ctx.newPage();
   await p2.goto(url);
