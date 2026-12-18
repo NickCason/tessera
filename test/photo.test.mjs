@@ -87,7 +87,7 @@ test('colours: dark modules dark enough for a phone, tints pale; the safe look d
     for (const c of l.colors.slice(1)) assert.ok(y709(c) <= 85.6, `${look}: dark ${c}`);
     for (const c of l.light.slice(1)) assert.ok(y709(c) >= 224.4, `${look}: tint ${c}`);
     assert.equal(l.safe.light, undefined, 'the safe look has no tints');
-    for (const c of l.safe.colors.slice(1)) assert.ok(y601(c) <= 60.6, `${look}: safe dark ${c}`);
+    for (const c of l.safe.colors.slice(1)) assert.ok(y601(c) <= 25.6, `${look}: safe dark ${c}`);
     assert.deepEqual(l.safe.tintBase, l.tintBase, 'the same colours underneath');
   }
   const g = photoPicture(BUSY, { look: 'graphic', ink: '#133B5C' }).look;
@@ -127,4 +127,17 @@ test('every look\'s best code reads back; the safe look reads through the grainy
       assert.ok(ok, `${name} ${look}: a variant reads through grain`);
     }
   }
+});
+
+// vines of two dark colours over a pale ground: at 137 modules its safe look needs its darks near black
+// (luma 25: 3 of 12 variants read through grain; at luma 60, none did)
+const VINES = photo((x, y) => (Math.sin(x * 9 + y * 4) > 0.2 ? [[38, 92, 34], [92, 66, 34]][Math.floor(y * 2)] : [234, 240, 200]));
+test('at 137 modules too, a photo\'s safe look has a variant that reads through grain', async () => {
+  const pic = photoPicture(VINES, { look: 'poster' });
+  let ok = false;
+  for (let k = 0; k < 12 && !ok; k++) {
+    const c = encodeVariant(LINK, 30, k, { mode: 'exact', picture: pic });
+    ok = (await reads(c, pic.look.safe, { grain: 32 })) === LINK;
+  }
+  assert.ok(ok);
 });

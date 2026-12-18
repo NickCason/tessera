@@ -418,7 +418,9 @@ worker.onmessage = (e) => {
 // ---------------------------------------------------------------------------------------------
 // Density tiles: coarse, auto (chosen for this link), fine, finer. Each draws its code and reads it back.
 
-const TILE_NAMES = { '-2': 'Coarse', 0: 'Auto', 2: 'Fine', 4: 'Finer' };
+// A tile's name: coarser than Auto, Auto, then finer and finer.
+const tileName = (v, rec, tiles) => (v < rec ? 'Coarse' : v === rec ? 'Auto'
+  : ['Fine', 'Finer', 'Finest'][tiles.filter((t) => t > rec).indexOf(v)] || 'Finer');
 let tileEls = new Map();
 function onPlan(m) {
   cur.plan = m;
@@ -446,7 +448,7 @@ function onPlan(m) {
         state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = '';
         request();
       });
-      label.querySelector('.st-tile__title').textContent = TILE_NAMES[v - m.recommended];
+      label.querySelector('.st-tile__title').textContent = tileName(v, m.recommended, m.tiles);
       label.querySelector('.st-tile__value').textContent = String(modulesOf(v));
       label.querySelector('.st-tile__label').textContent = 'modules a side';
       ui.tiles.append(label);
@@ -976,7 +978,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'w' && !ui.watch.disabled) { e.preventDefault(); ui.watch.click(); }
   else if ((k === '[' || k === ']') && cur && cur.code) {
     e.preventDefault();
-    const v = Math.max(5, Math.min(16, cur.code.version + (k === ']' ? 1 : -1)));
+    const v = Math.max(5, Math.min(40, cur.code.version + (k === ']' ? 1 : -1)));
     if (v === cur.code.version) return;
     state.density = cur.plan && v === cur.plan.recommended ? 'auto' : v;
     state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = '';

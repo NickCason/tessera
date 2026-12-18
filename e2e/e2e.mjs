@@ -107,6 +107,18 @@ await step('loads with no network: the sample photo as a poster, 81 modules, 6 o
   await page.screenshot({ path: shots + 'desktop.png', fullPage: true });
 });
 
+await step('density: a photo is offered 81, 97, 117 and 137 modules; 117 draws and scans 6 of 6; the menu reaches 177', async () => {
+  await page.waitForFunction(() => [...document.querySelectorAll('#tiles .st-chip')].every((c) => c.textContent === 'Reads'), null, { timeout: 60000 });
+  const tiles = await page.$$eval('#tiles .st-tile', (ts) => ts.map((t) => [t.querySelector('.st-tile__title').textContent, t.querySelector('.st-tile__value').textContent]));
+  assert.deepEqual(tiles, [['Auto', '81'], ['Fine', '97'], ['Finer', '117'], ['Finest', '137']]);
+  await page.click('#tiles .st-tile:has-text("Finer")');
+  await until(page, () => document.querySelector('#fSize').textContent === '117 × 117 modules', null, 90000);
+  assert.equal(await page.$$eval('#size option', (o) => o.map((x) => x.value).pop()), '40');
+  assert.equal(await page.textContent('#size option[value="40"]'), '177 modules (version 40)');
+  await page.click('#tiles .st-tile:has-text("Auto")');
+  await until(page, () => document.querySelector('#fSize').textContent === '81 × 81 modules');
+});
+
 let samplePixels = null;
 await step('the SVG file is byte for byte what Node draws from the same pixels, Poster, Portrait and Graphic', async () => {
   samplePixels = await pixelsIn(page, SAMPLE);

@@ -108,8 +108,11 @@ export function autoVersion(text, { mode = 'exact', picture = MARK, ecl = 'L', e
 
 // The densities offered as tiles: coarser, the recommended one, finer and finer still, as far as the
 // text fits and the code stays a sensible size (versions 5 to 20).
-export function tileVersions(recommended, fits) {
-  return [recommended - 2, recommended, recommended + 2, recommended + 4].filter((v) => v >= 5 && v <= 20 && fits(v));
+// A photo starts at its finest legible size and is offered much finer still (81, 97, 117 and 137 modules):
+// a photo gains detail with every module, as long as the print or the screen is big enough.
+export function tileVersions(recommended, fits, { photo = false } = {}) {
+  const steps = photo ? [0, 4, 9, 14] : [-2, 0, 2, 4];
+  return steps.map((d) => recommended + d).filter((v) => v >= 5 && v <= 40 && fits(v));
 }
 
 // The code for a link. version: 'auto' or a number; variant: 'best' (the best-looking of variants

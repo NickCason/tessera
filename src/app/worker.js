@@ -118,7 +118,7 @@ self.onmessage = async (e) => {
     if (!auto) { post({ type: 'none', id }); return; }
     const ver = density === 'auto' ? auto.version : Number(density);
     if (!encode(text, ver, 0, opts)) { post({ type: 'none', id, version: ver }); return; }
-    const tiles = tileVersions(auto.version, (v) => !!encode(text, v, 0, opts));
+    const tiles = tileVersions(auto.version, (v) => !!encode(text, v, 0, opts), { photo: !!(m.picture && m.picture.kind === 'photo') });
     post({ type: 'plan', id, recommended: auto.version, version: ver, longLink: auto.longLink && density === 'auto', small: !!auto.small && density === 'auto', tiles, look: P.look, standIn: !!P.standIn });
     for (const v of tiles) {
       post({ type: 'tile', id, v, code: summary(encode(text, v, 0, opts)) });

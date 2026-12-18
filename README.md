@@ -52,7 +52,7 @@ Two rules exist because a phone has to read the result.
   the grainy-camera test in the same way; at 40 % it passes.
 - **The safe look.** Pale tints of different lightness, side by side in a big light area, also read as
   noise under grain. Each colour photo therefore carries a safe look: the same colours, no tints, and the
-  dark modules deeper (Rec. 601 luma 60, as a camera's Y channel sees it). The page uses it only when none
+  dark modules close to black (Rec. 601 luma 25 at most, as a camera's Y channel sees it). The page uses it only when none
   of the twelve variants passes every test with its tints, and says so. "Use the tints anyway" puts them
   back.
 

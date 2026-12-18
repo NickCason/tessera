@@ -16,25 +16,29 @@
 //     error correction and comes out at random: a light grain. A reader needs it: a flat field with camera
 //     noise on it is read as noise (the scan test's grainy camera shows it; a plain code with a blank box
 //     half its width fails the same way).
-//   6 safe: the same colours with no tints and the dark modules deeper (Rec. 601 luma 60, as a camera's Y
-//     channel sees it). Tints of different lightness side by side in a big light area also read as noise
-//     under grain; the page draws a photo safe only when none of its variants passes every test tinted.
+//   6 safe: the same colours with no tints and the dark modules close to black (Rec. 601 luma 25 at most, as a
+//     camera's Y channel sees it). Tints of different lightness side by side in a big light area read as noise
+//     under grain, and so do dark colours of different lightness: near black, a camera's noise is half
+//     clipped away, as it is on pure black. The page draws a photo safe only when none of its variants
+//     passes every test tinted. (At 60, codes of 137 modules and more often had no variant that passed.)
 // Plain arithmetic only: the same pixels give the same code anywhere (two browsers may decode a JPEG a
 // little differently; the pixels are what count).
 import { priorities } from './mark.js';
 
 export const PHOTO_LOOKS = ['graphic', 'portrait', 'poster'];
 const DARK = 85, LIGHT = 225, ALPHA = 0.5, K = 32;
-const SAFE_DARK = 60;                    // Rec. 601 luma: the safe look's dark modules
+const SAFE_DARK = 25;                    // Rec. 601 luma: the safe look's dark modules, close to black
 const DEEP_R = 6, DEEP_EVERY = 3;        // the grain in large flat areas (step 5 above)
 
 const luma = (r, g, b) => (2126 * r + 7152 * g + 722 * b) / 10000;
 const hex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
 // what a scanner sees: Rec. 601 luma, as ZXing and phone cameras' Y channel
 const y601 = (r, g, b) => (299 * r + 587 * g + 114 * b) / 1000;
-function deepen(c, D = DARK, _ = 0, Y = luma) {
-  const l = Y(c[0], c[1], c[2]);
-  return l <= D ? c : c.map((v) => (v * D) / l);
+// A colour deepened to luma D at most; with a floor F, lifted (greyed) to F at least.
+function deepen(c, D = DARK, F = 0, Y = luma) {
+  let l = Y(c[0], c[1], c[2]);
+  if (l > D) { c = c.map((v) => (v * D) / l); l = D; }
+  return l < F ? c.map((v) => Math.min(255, v + (F - l))) : c;
 }
 function pale(c, L = LIGHT, A = ALPHA) {
   for (let a = A; a > 0.001; a -= 0.02) {
@@ -194,7 +198,7 @@ export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper
     lookObj = { colors: [null, ...firstPalette.map((c) => hex(deepen(c, D)))], tintBase,
       light: A > 0 ? [null, ...firstPalette.map((c) => hex(pale(c, L, A)))] : undefined, ink, ring: ink, pupils: [ink, ink, ink], paper,
       // the safe look (step 6): no tints, darker darks
-      safe: { colors: [null, ...firstPalette.map((c) => hex(deepen(c, SAFE_DARK, 0, y601)))], tintBase, light: undefined, ink, ring: ink, pupils: [ink, ink, ink], paper } };
+      safe: { colors: [null, ...firstPalette.map((c) => hex(deepen(c, tune.safeDark ?? SAFE_DARK, tune.safeFloor ?? 0, y601)))], tintBase, light: undefined, ink, ring: ink, pupils: [ink, ink, ink], paper } };
   }
   return {
     look: lookObj, baseFor,
