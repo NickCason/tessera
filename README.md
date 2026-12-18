@@ -5,8 +5,9 @@ choosing the code's spare bits, never laid on top. A tessera is one tile of a mo
 is one. Every code is scan-tested before you take it. It runs entirely in the browser, needs no network,
 and the same recipe always gives the same code.
 
-To use it, build it (below) and open `dist/single/tessera.html`. That one file holds everything and works
-offline.
+Use it at **https://nickcason.github.io/tessera/**. For a copy that works offline, save
+[the single file](https://nickcason.github.io/tessera/single/tessera.html): it holds everything, with no
+network needed. Every push to `main` is tested, built and deployed by GitHub Actions.
 
 ## What it does
 
