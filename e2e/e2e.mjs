@@ -1,0 +1,285 @@
+// End to end, in Chromium: the built page (dist/) and the single offline file.
+// Run after `npm run build`:  npm run e2e   (PLAYWRIGHT=<path to a playwright package> if not installed here)
+// - every request outside the page's own files fails the test (the page must need no network);
+// - the photo code the page draws is byte for byte the code Node draws from the same pixels;
+// - a photo with big flat pale areas is drawn safe (no tints) when tinted it does not read every way;
+// - words, a logo, styles and backgrounds scan 6 of 6; the recipe makes the same code again;
+// - the PNG reads back as the link; a batch makes a ZIP of codes that read; ScanLab and the quality report.
+// The photos and the logo are drawn by the test itself.
+import { createRequire } from 'node:module';
+import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import assert from 'node:assert/strict';
+import { encodeVariant, codeId, SETTINGS } from '../src/core/code.js';
+import { heroSVG } from '../src/core/render.js';
+import { photoPicture } from '../src/core/photo.js';
+import { unzipSync } from 'fflate';
+import { readBarcodes, prepareZXingModule } from 'zxing-wasm/reader';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT || 'playwright');
+const dist = new URL('../dist/', import.meta.url).pathname;
+const shots = join(tmpdir(), 'tessera-e2e') + '/';
+mkdirSync(shots, { recursive: true });
+prepareZXingModule({ overrides: { wasmBinary: readFileSync(dist + 'zxing_reader.wasm') } });
+const SAMPLE = readFileSync(new URL('../src/app/sample-photo.js', import.meta.url), 'utf8').match(/'(data:image\/jpeg;base64,[^']+)'/)[1];
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain' };
+const outside = [];
+const serve = (origin) => (route) => {
+  const url = route.request().url();
+  if (!url.startsWith(origin)) { outside.push(url); return route.abort(); }
+  const path = dist + (new URL(url).pathname.slice(1) || 'index.html');
+  if (!existsSync(path)) return route.fulfill({ status: 404, body: 'not found' });
+  return route.fulfill({ status: 200, contentType: TYPES[extname(path)] || 'application/octet-stream', body: readFileSync(path) });
+};
+
+let failures = 0;
+const step = async (name, fn) => {
+  try { await fn(); console.log('ok  ', name); } catch (e) { failures++; console.log('FAIL', name, '\n     ', e.message.split('\n').slice(0, 6).join('\n      ')); }
+};
+const CHIP = '#stateChip';
+// Done: the chip says how it scanned and nothing is being scanned; test (a function of the page) holds.
+const until = (page, test = () => true, arg = null, ms = 60000, chip = /^Scans, 6 of 6$/) => page.waitForFunction(([src, arg, chip]) => {
+  if (!new RegExp(chip).test(document.querySelector('#stateChip').textContent)) return false;
+  if (document.querySelector('#art').hasAttribute('data-scanning')) return false;
+  return (0, eval)(`(${src})`)(arg);
+}, [test.toString(), arg, chip.source], { timeout: ms });
+// For until(): the code on screen is drawn as `w` (the art's label ends so). Self-contained: it runs in the page.
+const DRAWN = (w) => (document.querySelector('#art').getAttribute('aria-label') || '').endsWith('drawn as ' + w);
+const pick = (page, name, value) => page.click(`label:has(input[name="${name}"][value="${value}"])`);
+const variantShown = async (page) => Number((await page.textContent('#variantLine')).match(/^Variant (\d+)/)[1]);
+async function svgDownload(page) {
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlSvg')]);
+  return readFileSync(await dl.path(), 'utf8');
+}
+// The page's own way of reading a photo: cut to its middle square, drawn at 384 x 384 on white.
+const pixelsIn = (page, src) => page.evaluate(async (src) => {
+  const img = new Image(); img.src = src; await img.decode();
+  const S = 384, c = document.createElement('canvas'); c.width = c.height = S;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, S, S);
+  const w = img.naturalWidth || S, h = img.naturalHeight || S, side = Math.min(w, h);
+  ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, S, S);
+  const d = ctx.getImageData(0, 0, S, S).data;
+  let bin = ''; for (let i = 0; i < d.length; i += 8192) bin += String.fromCharCode(...d.subarray(i, i + 8192));
+  return btoa(bin);
+}, src).then((b64) => ({ data: new Uint8ClampedArray(Buffer.from(b64, 'base64')), width: 384, height: 384 }));
+// A PNG drawn by the page's canvas from a function of the context (for a photo or a logo to upload).
+const pngFile = async (page, name, draw, W = 600, H = 600) => ({ name, mimeType: 'image/png', buffer: Buffer.from((await page.evaluate(([src, W, H]) => {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  (0, eval)(`(${src})`)(c.getContext('2d'), W, H);
+  return c.toDataURL('image/png');
+}, [draw.toString(), W, H])).split(',')[1], 'base64') });
+// Node's code for a photo: the best-looking of variants 0..11 at version 16, drawn as the page draws it.
+function nodeSVG(pixels, text, { look = 'poster', ink = '#000000', variant = null, safe = false, style = 'squares' } = {}) {
+  const pic = photoPicture(pixels, { look, ink });
+  const codes = Array.from({ length: SETTINGS.variants }, (_, k) => encodeVariant(text, 16, k, { mode: 'exact', picture: pic }));
+  const best = variant === null ? codes.slice().sort((a, b) => b.likeness - a.likeness || a.variant - b.variant)[0] : codes[variant];
+  const lk = safe ? pic.look.safe : pic.look;
+  return { svg: heroSVG(best, best.cls, lk, { border: SETTINGS.border, px: 10, title: `QR code for ${text}`, style, solid: false }), code: best };
+}
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, acceptDownloads: true });
+const ORIGIN = 'http://localhost/';
+await ctx.route('**/*', serve(ORIGIN));
+const page = await ctx.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+const LINK = 'https://github.com/NickCason/tessera';
+
+await step('loads with no network: the sample photo as a poster, 81 modules, 6 of 6 on the strip, twelve variants', async () => {
+  await page.goto(ORIGIN);
+  await until(page, () => true);
+  assert.equal(await page.textContent('#fReads'), LINK);
+  assert.equal(await page.textContent('#fSize'), '81 × 81 modules');
+  assert.match(await page.textContent('#variantLine'), /the best-looking of the first twelve$/);
+  assert.equal(await page.$$eval('#strip .ts-patch.is-ok', (p) => p.length), 6);
+  assert.equal(await page.textContent('#strip .ts-strip__label'), '6 of 6 read');
+  assert.equal(await page.$$eval('#gallery .st-tile', (t) => t.length), SETTINGS.variants);
+  const rows = await page.$$eval('#scanRows tr', (trs) => trs.map((tr) => tr.querySelector('td:last-child').textContent));
+  assert.deepEqual(rows, Array(6).fill('Read'));
+  assert.equal(await page.getAttribute('#art', 'aria-label'), `QR code for ${LINK}, drawn as a photo`);
+  await page.screenshot({ path: shots + 'desktop.png', fullPage: true });
+});
+
+let samplePixels = null;
+await step('the SVG file is byte for byte what Node draws from the same pixels, Poster, Portrait and Graphic', async () => {
+  samplePixels = await pixelsIn(page, SAMPLE);
+  const n = nodeSVG(samplePixels, LINK);
+  assert.equal(await variantShown(page), n.code.variant);
+  assert.equal(await page.textContent('#fId'), codeId(n.code));
+  assert.equal(await svgDownload(page), n.svg);
+  for (const look of ['portrait', 'graphic']) {
+    await pick(page, 'photoLook', look);
+    await until(page, (want) => document.querySelector('#photoNote').textContent.toLowerCase().startsWith(want), look);
+    assert.equal(await svgDownload(page), nodeSVG(samplePixels, LINK, { look }).svg, look);
+  }
+});
+
+await step('the ink colours the Graphic look and the finders, byte for byte as Node draws it', async () => {
+  await pick(page, 'ink', 'prussian');
+  await until(page, () => document.querySelector('#art svg').outerHTML.includes('#133B5C'));
+  assert.equal(await svgDownload(page), nodeSVG(samplePixels, LINK, { look: 'graphic', ink: '#133B5C' }).svg);
+  await pick(page, 'ink', 'key');
+  await pick(page, 'photoLook', 'poster');
+  await until(page, () => document.querySelector('#photoNote').textContent.startsWith('Poster'));
+});
+
+await step('a photo with big flat pale areas: tinted, no variant reads every way, so it is drawn safe; the tints can be had back', async () => {
+  // a big pale disc on a pale ground, over a dark band: tinted, none of its twelve variants reads every
+  // way (checked for this link and others); safe, all twelve do
+  const file = await pngFile(page, 'pale.png', (g, W, H) => {
+    g.fillStyle = 'rgb(214,226,238)'; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgb(240,206,184)'; g.beginPath(); g.arc(W * 0.5, H * 0.42, W * 0.4, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = 'rgb(30,30,45)'; g.fillRect(0, H * 0.78, W, H * 0.22);
+  });
+  await page.setInputFiles('#upFile', file);
+  await until(page, () => /Drawn without its pale tints/.test(document.querySelector('#banner').textContent));
+  assert.ok(!(await page.textContent('#photoNote')).includes('sample'), 'the note no longer speaks of the sample');
+  const px = await pixelsIn(page, `data:image/png;base64,${file.buffer.toString('base64')}`);
+  assert.equal(await svgDownload(page), nodeSVG(px, LINK, { safe: true }).svg, 'safe, from the best-looking');
+  await page.click('#banner button:has-text("Use the tints anyway")');
+  await until(page, () => !/Drawn without/.test(document.querySelector('#banner').textContent), null, 60000, /^Scans, \d of 6$/);
+  assert.equal(await svgDownload(page), nodeSVG(px, LINK, { variant: await variantShown(page) }).svg, 'tinted again, the same variant');
+});
+
+await step('words: the tag drawn in the code and read back; no words, a plain code', async () => {
+  await pick(page, 'pic', 'words');
+  await until(page, DRAWN, 'words');
+  await page.fill('#words', '');
+  await until(page, DRAWN, 'nothing yet');
+  await page.fill('#words', 'Pinot noir');
+  await until(page, DRAWN, 'words');
+});
+
+await step('a logo of your own draws in its colours and scans 6 of 6', async () => {
+  const logo = await pngFile(page, 'logo.png', (g, W, H) => {
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = '#A3005A'; g.beginPath(); g.arc(W * 0.38, H * 0.5, W * 0.24, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = '#000000'; g.fillRect(W * 0.52, H * 0.3, W * 0.3, H * 0.4);
+  });
+  await pick(page, 'pic', 'own');
+  await page.setInputFiles('#upFile', logo);
+  await until(page, DRAWN, 'your logo');
+});
+
+await step('every style, On black and Reversed scan 6 of 6', async () => {
+  await pick(page, 'pic', 'words');
+  await until(page, DRAWN, 'words');
+  for (const s of ['liquid', 'molten', 'circuit', 'dots', 'squares']) {
+    await pick(page, 'style', s);
+    await until(page, (s) => document.querySelector('#codeMeta').textContent.endsWith(`, ${s}.`), s);
+  }
+  await pick(page, 'bg', 'midnight');
+  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', midnight.'));
+  await pick(page, 'bg', 'inverted');
+  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', inverted.'));
+  await pick(page, 'bg', 'white');
+  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', squares.'));
+});
+
+await step('the recipe: the address holds it, and opening it makes the same code', async () => {
+  await page.fill('#link', 'https://example.com/visit');
+  await until(page, () => document.querySelector('#fReads').textContent === 'https://example.com/visit');
+  await page.waitForTimeout(1700);                                   // the address is written after a pause
+  const url = page.url(), id = await page.textContent('#fId');
+  assert.match(url, /pic=words/);
+  const p2 = await ctx.newPage();
+  await p2.goto(url);
+  await until(p2, (id) => document.querySelector('#fId').textContent === id, id);
+  await p2.close();
+});
+
+await step('the PNG is named for the link and reads back as it', async () => {
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlPng')]);
+  assert.equal(dl.suggestedFilename(), 'tessera-example.com-visit.png');
+  const r = await readBarcodes(new Blob([readFileSync(await dl.path())]), { formats: ['QRCode'], tryHarder: true });
+  assert.equal(r.length && r[0].text, 'https://example.com/visit');
+});
+
+await step('a batch of two: a ZIP of codes that read, a sheet of labels and the index', async () => {
+  await page.fill('#batchRows', 'Pinot noir, https://example.com/pinot\nRosé, https://example.com/rose');
+  await page.waitForFunction(() => /^2 codes/.test(document.querySelector('#batchCount').textContent));
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 120000 }), page.click('#batchMake')]);
+  assert.equal(dl.suggestedFilename(), 'tessera-batch-2.zip');
+  const files = unzipSync(new Uint8Array(readFileSync(await dl.path())));
+  const names = Object.keys(files).sort();
+  assert.ok(names.includes('codes.csv') && names.some((n) => /^label-sheet-.*\.pdf$/.test(n)), names.join(', '));
+  const pngs = names.filter((n) => /^codes\/.*\.png$/.test(n));
+  assert.equal(pngs.length, 2, names.join(', '));
+  const read = [];
+  for (const name of pngs) {
+    const r = await readBarcodes(new Blob([files[name]]), { formats: ['QRCode'], tryHarder: true });
+    read.push(r.length ? r[0].text : `${name} did not read`);
+  }
+  assert.deepEqual(read.sort(), ['https://example.com/pinot', 'https://example.com/rose']);
+  assert.match(new TextDecoder().decode(files['codes.csv']), /6 of 6/);
+});
+
+await step('ScanLab: 120 damaged pictures, the same every run; the quality report on the press\'s own sheet', async () => {
+  const run = async () => {
+    await page.click('#labRun');
+    await page.waitForFunction(() => !document.querySelector('#labTable').hidden && !document.querySelector('#labReport').disabled, null, { timeout: 150000 });
+    return page.$$eval('#labRows tr', (trs) => trs.map((t) => [...t.querySelectorAll('td .st-chip')].map((c) => c.textContent).join(' / ')));
+  };
+  const first = await run();
+  assert.equal(first.length, 6);
+  for (const r of first) assert.match(r, /^\d+ of 20 \/ \d+ of 20$/);
+  assert.deepEqual(await run(), first, 'the same trials, the same results');
+  await page.click('#labReport');
+  await page.waitForFunction(() => { const f = document.querySelector('iframe.qr-report'); return f && f.contentDocument && f.contentDocument.querySelector('.r-tally'); }, null, { timeout: 20000 });
+  const report = await page.evaluate(() => {
+    const d = document.querySelector('iframe.qr-report').contentDocument;
+    return { title: d.querySelector('h1').textContent, ref: d.querySelector('.r-ref b').textContent, rows: [...d.querySelectorAll('tbody tr')].map((r) => r.dataset.result), tally: d.querySelector('.r-tally').textContent, foot: d.querySelector('.r-foot').textContent };
+  });
+  assert.equal(report.title, 'example.com/visit');
+  assert.equal(report.ref, await page.textContent('#fId'));
+  assert.equal(report.rows.length, 13, 'six camera conditions, six damages, the link check');
+  const passed = report.rows.filter((r) => r === 'pass').length;
+  assert.match(report.tally, new RegExp(`^${passed} of 13 steps pass`));
+  assert.match(report.foot, /^Tessera/);
+  const shot = await page.evaluate(() => document.querySelector('iframe.qr-report').contentDocument.documentElement.outerHTML);
+  const rp = await browser.newPage({ viewport: { width: 816, height: 1056 } });
+  await rp.setContent(shot);
+  await rp.screenshot({ path: shots + 'report.png', fullPage: true });
+  await rp.close();
+});
+
+await step('the single offline file draws the sample photo and scans 6 of 6, with no network', async () => {
+  const p = await browser.newPage();
+  const asked = [];
+  await p.route('**/*', (r) => { const u = r.request().url(); if (u.startsWith('file:') || u.startsWith('data:') || u.startsWith('blob:')) return r.continue(); asked.push(u); return r.abort(); });
+  await p.goto('file://' + dist + 'single/tessera.html');
+  await until(p, () => true);
+  assert.equal(await p.textContent('#fSize'), '81 × 81 modules');
+  assert.deepEqual(asked, []);
+  await p.close();
+});
+
+await step('a phone: the code first, the controls under it, nothing wider than the screen', async () => {
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+  await p.route('**/*', serve(ORIGIN));
+  await p.goto(ORIGIN);
+  await until(p, () => true);
+  const wide = await p.evaluate(() => document.documentElement.scrollWidth);
+  assert.ok(wide <= 390, `page ${wide} px wide`);
+  const [art, link] = await Promise.all([p.locator('#art').boundingBox(), p.locator('#link').boundingBox()]);
+  assert.ok(art.y < link.y, 'the code above the link field');
+  assert.ok(art.width >= 270, `the code ${Math.round(art.width)} px wide`);
+  await p.screenshot({ path: shots + 'phone.png', fullPage: true });
+  await p.close();
+});
+
+await step('no page errors, no requests outside the page', async () => {
+  assert.deepEqual(errors, []);
+  assert.deepEqual(outside, []);
+});
+
+await browser.close();
+console.log(failures ? `${failures} failed` : 'all passed');
+process.exitCode = failures ? 1 : 0;

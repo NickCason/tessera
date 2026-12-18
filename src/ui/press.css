@@ -1,0 +1,341 @@
+/* Tessera: a press check for picture codes.
+   The page is the press table (cool grey). Everything you work on is paper (white). Process black carries the
+   type and every control. Magenta is the one live colour: what is chosen, what to do next. Cyan and yellow are
+   printer's marks only: cyan where the scan test passes, yellow where something needs a look.
+   Type: Archivo throughout; its width is the voice (expanded black for the title, condensed for labels and
+   figures, normal for reading). Spacing in steps of 4 and 8. */
+
+@font-face {
+  font-family: 'Archivo Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  src: url(fonts/archivo-latin-standard-normal.woff2) format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  --table: #C6CBD0;
+  --table-deep: #B4BAC0;
+  --paper: #FFFFFF;
+  --key: #000000;
+  --ink-2: #3B4046;
+  --ink-3: #565C63;
+  --hair: #D2D6DA;
+  --magenta: #D10070;
+  --magenta-deep: #A3005A;
+  --cyan: #0094D4;
+  --yellow: #FFE500;
+  --head-h: 64px;
+  --font: 'Archivo Variable', 'Archivo', 'Helvetica Neue', Arial, sans-serif;
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--table); color: var(--key); font: 400 15px/1.45 var(--font); font-stretch: 100%;
+  -webkit-text-size-adjust: 100%; text-rendering: optimizeLegibility; }
+body { margin: 0; min-height: 100vh; }
+img, svg, video, canvas { max-width: 100%; }
+a { color: inherit; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+a:hover { color: var(--magenta-deep); }
+p { margin: 0; }
+h1, h2, h3 { margin: 0; font-weight: 760; font-stretch: 85%; line-height: 1.15; }
+[hidden] { display: none !important; }
+.st-vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Focus: process black, three wide, with a paper gap: it shows on paper and on the table alike. */
+:focus { outline: none; }
+:focus-visible { outline: 3px solid var(--key); outline-offset: 2px; box-shadow: 0 0 0 2px var(--paper); }
+
+/* Figures read as figures. */
+.st-num { font-variant-numeric: tabular-nums; font-stretch: 85%; font-weight: 600; }
+.st-sub { color: var(--ink-2); font-size: 13.5px; line-height: 1.4; }
+.st-i { flex: none; display: block; }
+
+/* ------------------------------------------------------------------ the header: the press's own strip */
+.ts-head { position: sticky; top: 0; z-index: 40; height: var(--head-h); background: var(--key); color: var(--paper);
+  display: flex; align-items: center; gap: 16px; padding: 0 20px; }
+.ts-brand { display: flex; align-items: center; gap: 12px; min-width: 0; text-decoration: none; color: inherit; }
+.ts-brand svg { flex: none; }
+.ts-title { font-size: 28px; font-weight: 880; font-stretch: 125%; letter-spacing: -0.02em; white-space: nowrap; line-height: 1; }
+.ts-tag { color: #AEB4BA; font-size: 13.5px; font-stretch: 85%; white-space: nowrap; }
+.ts-head__actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.ts-head .st-btn { border-color: var(--paper); background: transparent; color: var(--paper); }
+.ts-head .st-btn:hover:not(:disabled) { background: var(--paper); color: var(--key); }
+.ts-head .st-btn--primary { background: var(--magenta); border-color: var(--magenta); color: var(--paper); }
+.ts-head .st-btn--primary:hover:not(:disabled) { background: var(--paper); border-color: var(--paper); color: var(--key); }
+.ts-head .st-btn--quiet { border-color: transparent; }
+.ts-head .st-btn:disabled { opacity: 0.45; }
+.ts-head :focus-visible { outline-color: var(--yellow); box-shadow: none; }
+
+/* ------------------------------------------------------------------ the three zones */
+.ts-main { display: grid; gap: 16px; padding: 16px; }
+/* the top's three zones; the stage stays pinned while they scroll, and is let go where they end */
+.ts-top { display: grid; gap: 16px; align-items: start; min-width: 0;
+  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(320px, 400px);
+  grid-template-areas: "ticket stage check"; }
+.ts-ticket { grid-area: ticket; display: grid; gap: 12px; min-width: 0; }
+.ts-stage { grid-area: stage; position: sticky; top: calc(var(--head-h) + 16px); display: grid; gap: 12px; min-width: 0; }
+.ts-check { grid-area: check; display: grid; gap: 12px; min-width: 0; }
+.ts-wide { display: grid; gap: 12px; min-width: 0; }
+@media (max-width: 1279px) {
+  .ts-top { grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); grid-template-areas: "ticket stage" "check stage"; }
+}
+@media (max-width: 899px) {
+  .ts-main { padding: 12px; gap: 12px; }
+  .ts-top { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stage" "ticket" "check"; gap: 12px; }
+  .ts-stage { position: static; }
+  .ts-tag { display: none; }
+  .ts-title { font-size: 22px; }
+}
+@media (max-width: 560px) {
+  .ts-head { gap: 8px; padding: 0 12px; }
+  .ts-head__actions .st-btn__label { display: none; }
+  .ts-brand svg { width: 26px; height: 26px; }
+}
+
+/* ------------------------------------------------------------------ paper: every panel */
+.st-sheet { background: var(--paper); padding: 20px; display: grid; gap: 16px; align-content: start; min-width: 0; }
+.st-sheet > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.st-sheet > header > .st-sheet__titles { flex: 1 1 220px; }
+.st-sheet > header > .st-row { flex: none; }
+.st-sheet__titles { display: grid; gap: 4px; min-width: 0; }
+.st-h2 { font-size: 20px; font-weight: 780; font-stretch: 80%; letter-spacing: 0; }
+.st-h3 { font-size: 16px; font-weight: 740; font-stretch: 85%; }
+.st-meta { color: var(--ink-2); font-size: 13.5px; line-height: 1.4; max-width: 62ch; }
+.st-stack { display: grid; gap: 12px; min-width: 0; }
+.st-pair { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5em), 1fr)); }
+.st-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.st-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* ------------------------------------------------------------------ fields */
+.st-field { display: grid; gap: 6px; min-width: 0; }
+.st-field__label, legend.st-legend, .st-legend { font-size: 13.5px; font-weight: 680; font-stretch: 85%; color: var(--key); padding: 0; }
+.st-optional { color: var(--ink-3); font-weight: 500; }
+.st-field__hint { font-size: 13px; color: var(--ink-2); line-height: 1.4; }
+input[type="text"], input[type="tel"], input[type="email"], input[type="number"], select, textarea {
+  font: 500 15px/1.3 var(--font); font-stretch: 100%; color: var(--key); background: var(--paper);
+  border: 2px solid var(--key); border-radius: 0; min-height: 44px; padding: 9px 11px; width: 100%; min-width: 0; }
+textarea { resize: vertical; line-height: 1.45; }
+select { appearance: none; padding-right: 36px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; }
+input::placeholder, textarea::placeholder { color: #7A8188; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--magenta); outline-offset: 0; box-shadow: none; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset > legend { margin-bottom: 8px; }
+
+/* checkboxes and plain radios: square marks, as a proof's tick boxes */
+.st-check, .st-radio { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: start; cursor: pointer; font-size: 15px; }
+.st-check input, .st-radio input { appearance: none; width: 20px; height: 20px; margin: 1px 0 0; border: 2px solid var(--key); background: var(--paper);
+  display: grid; place-content: center; cursor: pointer; }
+.st-radio input { border-radius: 50%; }
+.st-check input:checked { background: var(--key); }
+.st-check input:checked::after { content: ""; width: 10px; height: 6px; border: solid var(--paper); border-width: 0 0 2.5px 2.5px; transform: rotate(-45deg) translate(1px, -1px); }
+.st-radio input:checked::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--key); }
+.st-radio__hint { grid-column: 2; font-size: 13px; color: var(--ink-2); }
+.st-radios { display: grid; gap: 10px; }
+.st-checks { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+
+/* segmented choices: a row of joined boxes; the chosen one is solid black */
+.st-seg { display: grid; gap: 8px; }
+.st-seg__row { display: flex; flex-wrap: wrap; }
+.st-seg__row label { position: relative; cursor: pointer; }
+.st-seg__row input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.st-seg__row label span { display: block; padding: 8px 12px; min-height: 40px; border: 2px solid var(--key); margin: 0 -2px -2px 0;
+  font-size: 14px; font-weight: 640; font-stretch: 88%; line-height: 20px; background: var(--paper); white-space: nowrap; }
+.st-seg__row label:hover span { background: #EEF0F2; }
+.st-seg__row input:checked + span { background: var(--key); color: var(--paper); }
+.st-seg__row input:focus-visible + span { outline: 3px solid var(--magenta); outline-offset: 0; position: relative; z-index: 1; }
+
+/* ------------------------------------------------------------------ buttons */
+.st-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; border: 2px solid var(--key);
+  background: var(--paper); color: var(--key); font: 660 14.5px/1 var(--font); font-stretch: 88%; cursor: pointer; border-radius: 0;
+  white-space: nowrap; text-decoration: none; }
+.st-btn:hover:not(:disabled) { background: var(--key); color: var(--paper); }
+.st-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.st-btn--primary { background: var(--magenta); border-color: var(--magenta); color: var(--paper); }
+.st-btn--primary:hover:not(:disabled) { background: var(--key); border-color: var(--key); }
+.st-btn--quiet { border-color: transparent; background: transparent; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; padding: 0 8px; }
+.st-btn--quiet:hover:not(:disabled) { background: transparent; color: var(--magenta-deep); }
+.st-btn--small { min-height: 34px; padding: 0 10px; font-size: 13.5px; }
+.st-btn[aria-pressed="true"] { background: var(--key); color: var(--paper); }
+.st-btn[aria-pressed]::before { content: ""; width: 10px; height: 10px; border: 2px solid currentColor; flex: none; }
+.st-btn[aria-pressed="true"]::before { background: var(--magenta); border-color: var(--magenta); }
+.st-btn.is-busy { position: relative; color: transparent !important; }
+.st-btn.is-busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; border: 2px solid var(--key); border-right-color: transparent;
+  border-radius: 50%; animation: st-spin 700ms linear infinite; }
+@keyframes st-spin { to { transform: rotate(360deg); } }
+
+/* ------------------------------------------------------------------ chips: a status in a word, with a square mark */
+.st-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 660; font-stretch: 85%; white-space: nowrap; color: var(--key); }
+.st-chip::before { content: ""; width: 10px; height: 10px; border: 2px solid var(--key); flex: none; }
+.st-chip--ok::before { background: var(--cyan); border-color: var(--cyan); }
+.st-chip--bad { color: var(--magenta-deep); }
+.st-chip--bad::before { background: var(--magenta); border-color: var(--magenta); }
+.st-chip--warn::before { background: var(--yellow); border-color: var(--key); }
+.st-chip--info::before { background: var(--table); border-color: var(--ink-3); }
+.st-busy::after { content: "…"; }
+
+/* ------------------------------------------------------------------ banners: a note pinned to the proof */
+.st-banner { background: var(--paper); border-left: 8px solid var(--ink-3); padding: 12px 14px; display: grid; gap: 4px; }
+.st-banner--warn { border-left-color: var(--yellow); background: #FFFBE0; }
+.st-banner--bad { border-left-color: var(--magenta); background: #FFF0F7; }
+.st-banner--info { border-left-color: var(--cyan); }
+.st-banner--ok { border-left-color: var(--cyan); }
+.st-banner__title { font-weight: 740; font-stretch: 88%; font-size: 15px; }
+.st-banner__body { font-size: 14px; color: var(--ink-2); }
+.st-banner__actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+
+/* ------------------------------------------------------------------ tiles: choices with a picture, contact-sheet style */
+.st-tiles { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); }
+.st-tile { position: relative; display: grid; gap: 4px; align-content: start; padding: 10px; background: var(--paper);
+  border: 2px solid var(--hair); cursor: pointer; min-width: 0; }
+.st-tile:hover { border-color: var(--ink-3); }
+.st-tile > input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.st-tile:has(input:checked) { border-color: var(--magenta); box-shadow: inset 0 0 0 1px var(--magenta); }
+.st-tile:has(input:focus-visible) { outline: 3px solid var(--key); outline-offset: 2px; }
+.st-tile__state { position: absolute; top: 0; right: 0; background: var(--magenta); color: var(--paper); font-size: 11.5px; font-weight: 700;
+  font-stretch: 85%; padding: 2px 6px; display: none; }
+.st-tile:has(input:checked) .st-tile__state { display: block; }
+.st-tile__title { font-size: 14.5px; font-weight: 720; font-stretch: 85%; padding-right: 48px; }
+.st-tile__value { font-size: 22px; font-weight: 800; font-stretch: 80%; font-variant-numeric: tabular-nums; line-height: 1; }
+.st-tile__label { font-size: 12.5px; color: var(--ink-2); line-height: 1.3; }
+.st-tile .st-chip { margin-top: 2px; }
+.qr-thumb { display: block; background: var(--paper); aspect-ratio: 1; }
+.qr-thumb svg { width: 100%; height: auto; display: block; }
+
+/* ------------------------------------------------------------------ the stage: the proof sheet, the hero */
+.ts-proof { position: relative; background: var(--paper); padding: 44px 52px 28px; display: grid; gap: 16px; justify-items: center;
+  box-shadow: 0 1px 0 #9BA2A9, 0 18px 40px -24px rgba(25, 32, 40, 0.55); }
+.ts-proof__head { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.ts-proof__meta { font-size: 13px; color: var(--ink-2); font-stretch: 85%; min-width: 0; }
+/* registration targets on the sheet's four edges, as the press prints them */
+.ts-reg { position: absolute; width: 22px; height: 22px; color: var(--key); }
+.ts-reg--t { top: 10px; left: 50%; margin-left: -11px; }
+.ts-reg--b { bottom: 6px; left: 50%; margin-left: -11px; }
+.ts-reg--l { left: 12px; top: 50%; margin-top: -11px; }
+.ts-reg--r { right: 12px; top: 50%; margin-top: -11px; }
+@media (max-width: 560px) {
+  .ts-proof { padding: 40px 28px 24px; }
+  .ts-reg--l { left: 3px; } .ts-reg--r { right: 3px; }
+}
+/* the plate: the code, its crop marks just outside its corners */
+.ts-plate { position: relative; width: min(100%, 600px, calc(100svh - var(--head-h) - 300px)); min-width: min(100%, 260px); }
+.ts-crop { position: absolute; width: 16px; height: 16px; border: 0 solid var(--key); pointer-events: none; }
+.ts-crop--tl { top: -12px; left: -12px; border-top-width: 1.5px; border-left-width: 1.5px; }
+.ts-crop--tr { top: -12px; right: -12px; border-top-width: 1.5px; border-right-width: 1.5px; }
+.ts-crop--bl { bottom: -12px; left: -12px; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+.ts-crop--br { bottom: -12px; right: -12px; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+.qr-art { position: relative; width: 100%; aspect-ratio: var(--qr-aspect, 1); background: var(--paper); overflow: hidden; }
+.qr-art > svg, .qr-art > .qr-layer, .qr-art > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.qr-art > .qr-morph { z-index: 1; }
+.qr-art > .qr-solve { z-index: 3; pointer-events: none; }
+.qr-overlay { position: absolute; opacity: 0; pointer-events: none; z-index: 2; }
+.qr-art[data-overlay] .qr-overlay { opacity: 0.45; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="off"]) .qr-art[data-scanning]::after { content: ""; position: absolute; left: 0; right: 0; height: 3px;
+    background: var(--magenta); animation: qr-sweep 900ms linear infinite; z-index: 4; }
+}
+@keyframes qr-sweep { from { top: 0; } to { top: calc(100% - 3px); } }
+
+/* the control strip: one patch for each way a camera sees the code, filled as each is read */
+.ts-strip { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.ts-patch { width: 30px; height: 30px; border: 1.5px solid var(--key); background: var(--paper); display: grid; place-items: center; position: relative; }
+.ts-patch svg { width: 16px; height: 16px; display: none; color: var(--paper); }
+.ts-patch.is-run { background: var(--yellow); }
+.ts-patch.is-ok { background: var(--cyan); border-color: var(--cyan); }
+.ts-patch.is-ok svg.is-ok, .ts-patch.is-bad svg.is-bad { display: block; }
+.ts-patch.is-bad { background: var(--magenta); border-color: var(--magenta); }
+.ts-strip__label { font-size: 13.5px; font-weight: 700; font-stretch: 85%; margin-left: 8px; }
+.ts-slug { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 12.5px; color: var(--ink-3); font-stretch: 85%;
+  border-top: 1px solid var(--hair); padding-top: 10px; }
+.ts-slug b { color: var(--key); font-weight: 680; }
+
+.ts-tools { display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: center; }
+.ts-tools__group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
+.ts-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--table-deep); margin: 0; }
+@media (max-width: 640px) { .ts-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ts-facts > div { background: var(--paper); padding: 10px 12px; display: grid; gap: 2px; min-width: 0; }
+.ts-facts dt { font-size: 12px; color: var(--ink-3); font-stretch: 85%; font-weight: 600; }
+.ts-facts dd { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+#fLike .st-num:first-child { font-size: 18px; font-weight: 800; }
+
+/* ------------------------------------------------------------------ the contact sheet of variants */
+.qr-gallery-tiles { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.qr-gallery-tiles .st-tile { padding: 6px; gap: 2px; }
+.qr-gallery-tiles .st-tile__title { font-size: 12.5px; padding-right: 0; }
+.qr-gallery-tiles .st-tile__value { font-size: 16px; }
+.qr-gallery-tiles .st-tile__label { display: none; }
+.qr-gallery-tiles .st-tile__state { font-size: 10.5px; padding: 1px 4px; }
+.qr-tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 120px), 1fr)); }
+
+/* ------------------------------------------------------------------ the scan test, ScanLab and tables */
+.st-table-wrap { overflow-x: auto; }
+.st-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.st-table th { text-align: left; font-size: 12.5px; font-weight: 640; font-stretch: 85%; color: var(--ink-3); padding: 6px 8px; border-bottom: 2px solid var(--key); }
+.st-table td { padding: 8px; border-bottom: 1px solid var(--hair); vertical-align: top; }
+.st-table td img { display: block; width: 72px; height: auto; border: 1px solid var(--hair); }
+.st-progress { height: 8px; background: var(--hair); position: relative; overflow: hidden; }
+.st-progress > span { position: absolute; inset: 0 auto 0 0; width: var(--value, 0%); background: var(--magenta); }
+.qr-fix { font-family: var(--font); font-stretch: 85%; overflow-wrap: anywhere; color: var(--key); font-weight: 600; }
+
+/* ------------------------------------------------------------------ uploads: a drop zone like a light table */
+.st-drop { position: relative; display: grid; gap: 6px; justify-items: start; padding: 16px; border: 2px dashed var(--key); background: #F4F5F6; cursor: pointer; }
+.st-drop.is-over { background: #FFFBE0; border-color: var(--magenta); }
+.st-drop input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+.st-drop:has(input:focus-visible) { outline: 3px solid var(--key); outline-offset: 2px; }
+.st-drop__lead { font-weight: 700; font-stretch: 88%; display: flex; gap: 8px; align-items: center; }
+.st-drop__files { font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* swatches: the inks you can print with */
+.st-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.st-swatches label { position: relative; cursor: pointer; display: grid; justify-items: center; gap: 4px; font-size: 12.5px; font-stretch: 85%; color: var(--ink-2); }
+.st-swatches input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.st-swatch { width: 34px; height: 34px; background: var(--c); border: 2px solid var(--paper); box-shadow: 0 0 0 1.5px var(--hair); }
+.st-swatches input:checked + .st-swatch { box-shadow: 0 0 0 3px var(--magenta); }
+.st-swatches input:focus-visible + .st-swatch { outline: 3px solid var(--key); outline-offset: 4px; }
+
+/* ------------------------------------------------------------------ details (more options, credits) */
+.st-details summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.st-details summary::-webkit-details-marker { display: none; }
+.st-details summary::after { content: ""; width: 10px; height: 10px; border: solid var(--key); border-width: 0 2px 2px 0; transform: rotate(45deg); margin-right: 4px; }
+.st-details[open] summary::after { transform: rotate(-135deg); }
+.st-details__body { display: grid; gap: 14px; padding-top: 14px; }
+
+/* ------------------------------------------------------------------ recent codes */
+.qr-recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 6px; }
+.qr-recent button { display: grid; gap: 4px; padding: 4px; border: 2px solid var(--hair); background: var(--paper); cursor: pointer; font: 600 11.5px/1.2 var(--font); font-stretch: 85%; text-align: left; color: var(--key); }
+.qr-recent button:hover { border-color: var(--key); }
+.qr-recent img { width: 100%; height: auto; display: block; }
+
+/* ------------------------------------------------------------------ mockups */
+.qr-mockups-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+.qr-mockup { margin: 0; display: grid; gap: 6px; }
+.qr-mockup__art svg { width: 100%; height: auto; display: block; }
+.qr-mockup figcaption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }
+
+/* ------------------------------------------------------------------ the batch and the notes */
+.qr-batch-grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); align-items: start; }
+.ts-notes { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.ts-notes p { max-width: 74ch; font-size: 15px; line-height: 1.55; color: var(--ink-2); }
+.ts-notes p + p { margin-top: 10px; }
+.ts-foot { padding: 8px 4px 32px; font-size: 12.5px; color: var(--ink-2); font-stretch: 85%; }
+
+/* ------------------------------------------------------------------ the camera dialog, the toast, the corner copy */
+.st-dialog { border: 0; padding: 0; background: var(--paper); width: min(92vw, 560px); }
+.st-dialog::backdrop { background: rgba(10, 12, 14, 0.6); }
+.st-dialog__inner { padding: 20px; display: grid; gap: 14px; }
+.qr-cam-view { position: relative; background: #111418; aspect-ratio: 4 / 3; }
+.qr-cam-view video, .qr-cam-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.st-toast { position: fixed; left: 16px; bottom: 16px; z-index: 60; max-width: min(480px, calc(100vw - 32px)); background: var(--key); color: var(--paper);
+  padding: 12px 16px; font-size: 14.5px; font-weight: 560; font-stretch: 92%; transform: translateY(140%); transition: transform 180ms ease; }
+.st-toast.is-on { transform: none; }
+@media (prefers-reduced-motion: reduce) { .st-toast { transition: none; } }
+.qr-peek { position: fixed; right: 16px; bottom: 16px; z-index: 30; width: 7.5rem; display: block; padding: 8px; font: inherit; cursor: pointer;
+  background: var(--paper); border: 2px solid var(--key); }
+.qr-peek--left { right: auto; left: 16px; }
+.qr-peek img { display: block; width: 100%; height: auto; }
+@media (max-width: 40em) { .qr-peek { width: 6rem; } }
+.qr-piece { white-space: nowrap; }

@@ -1,0 +1,34 @@
+[
+  {
+    "text": "https://example.com/feedback",
+    "mode": "exact",
+    "version": 8,
+    "variant": 11,
+    "mask": 0,
+    "sha": "70f45d1d58b21c9f4335c3e8a899d55142e3b51e7c66dd449e81294fa2cb522d"
+  },
+  {
+    "text": "https://example.com/feedback",
+    "mode": "strict",
+    "version": 8,
+    "variant": 11,
+    "mask": 3,
+    "sha": "d2f5ff063bcc13f808d2fb6d8ab026afeb1e8241892eda7409ef49f1802a6e7d"
+  },
+  {
+    "text": "https://www.example.org/",
+    "mode": "exact",
+    "version": 8,
+    "variant": 11,
+    "mask": 2,
+    "sha": "40622fd74d790011d537760ed667ee426a69abb86c1ff2d40c3f9faca0ed2b41"
+  },
+  {
+    "text": "https://www.example.org/services/automation-and-controls/",
+    "mode": "exact",
+    "version": 9,
+    "variant": 3,
+    "mask": 5,
+    "sha": "c554d7766902ac2ace00aedab2fcde51075b309510602f8eef69d71251e05d95"
+  }
+]

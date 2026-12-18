@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tessera</title>
+<meta name="description" content="Picture QR codes drawn by the code's own modules, scan-tested before you take them.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="press.css">
+</head>
+<body>
+
+<header class="ts-head">
+  <a class="ts-brand" href="#" aria-label="Tessera: start again from the top" data-top>
+    <svg width="30" height="30" viewBox="0 0 55 55" aria-hidden="true"><path fill="#FFFFFF" d="M0 0h17v17h-17ZM19 0h17v17h-17ZM38 0h17v17h-17ZM19 19h17v17h-17ZM19 38h17v17h-17Z"/><path fill="#D10070" d="M38 38h17v17h-17Z"/></svg>
+    <span class="ts-title">Tessera</span>
+    <span class="ts-tag">Pictures made of the code itself</span>
+  </a>
+  <div class="ts-head__actions">
+    <button class="st-btn st-btn--quiet" id="copyRecipe" data-i="link" disabled><span class="st-btn__label">Copy recipe</span></button>
+    <button class="st-btn st-btn--quiet" id="copyPng" data-i="copy" disabled><span class="st-btn__label">Copy image</span></button>
+    <button class="st-btn" id="dlSvg" data-i="download" disabled><span class="st-btn__label">SVG</span></button>
+    <button class="st-btn st-btn--primary" id="dlPng" data-i="download" disabled><span class="st-btn__label">Download PNG</span></button>
+  </div>
+</header>
+
+<main class="ts-main">
+<!-- the top: the job's three zones. The stage is pinned while these scroll, and only while they do. -->
+<div class="ts-top">
+
+  <!-- the controls, in the order a job goes: what it opens, the picture, the look, where it goes -->
+  <div class="ts-ticket">
+
+    <section class="st-sheet" aria-labelledby="hLink">
+      <h2 class="st-h2" id="hLink">What it opens</h2>
+      <label class="st-field"><span class="st-field__label">Kind</span>
+        <select id="kind">
+          <option value="link" selected>A web address</option>
+          <option value="wifi">Wi-Fi: join a network</option>
+          <option value="phone">Phone: call a number</option>
+          <option value="email">Email: start one</option>
+          <option value="sms">Text message</option>
+          <option value="location">A place on a map</option>
+          <option value="contact">Contact card</option>
+        </select></label>
+      <div class="st-stack" data-kind="link">
+        <label class="st-field"><span class="st-field__label">Web address or text</span>
+          <input type="text" id="link" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+                 value="https://github.com/NickCason/tessera" aria-describedby="linkHint">
+          <span class="st-field__hint" id="linkHint">A phone opens this when the code is scanned. A bare address gets https:// in front. A recipe someone sent you can be pasted here too.</span></label>
+        <div class="st-stack" id="linkCheck" aria-live="polite" hidden></div>
+      </div>
+      <div class="st-stack" data-kind="wifi" hidden>
+        <label class="st-field"><span class="st-field__label">Network name</span>
+          <input type="text" data-f="ssid" autocomplete="off" spellcheck="false"></label>
+        <label class="st-field"><span class="st-field__label">Password</span>
+          <input type="text" data-f="password" autocomplete="off" spellcheck="false" aria-describedby="wifiHint">
+          <span class="st-field__hint" id="wifiHint">Anyone who scans the code joins the network. The password is in the code only: not in this page's address, not in its recent codes.</span></label>
+        <label class="st-field"><span class="st-field__label">Security</span>
+          <select data-f="security"><option value="WPA" selected>WPA, WPA2 or WPA3</option><option value="WEP">WEP</option><option value="nopass">None (an open network)</option></select></label>
+        <label class="st-check"><input type="checkbox" data-f="hidden"><span>A hidden network</span></label>
+      </div>
+      <div class="st-stack" data-kind="phone" hidden>
+        <label class="st-field"><span class="st-field__label">Number</span>
+          <input type="tel" data-f="number" autocomplete="off" aria-describedby="phoneHint">
+          <span class="st-field__hint" id="phoneHint">With the country code for a number abroad, such as +1 555 555 0100.</span></label>
+      </div>
+      <div class="st-stack" data-kind="email" hidden>
+        <label class="st-field"><span class="st-field__label">To</span><input type="email" data-f="to" autocomplete="off" spellcheck="false"></label>
+        <label class="st-field"><span class="st-field__label">Subject <span class="st-optional">optional</span></span><input type="text" data-f="subject" autocomplete="off"></label>
+        <label class="st-field"><span class="st-field__label">Message <span class="st-optional">optional</span></span><textarea data-f="body" rows="2"></textarea></label>
+      </div>
+      <div class="st-stack" data-kind="sms" hidden>
+        <label class="st-field"><span class="st-field__label">Number</span><input type="tel" data-f="number" autocomplete="off"></label>
+        <label class="st-field"><span class="st-field__label">Message <span class="st-optional">optional</span></span><textarea data-f="message" rows="2"></textarea></label>
+      </div>
+      <div class="st-stack" data-kind="location" hidden>
+        <div class="st-pair">
+          <label class="st-field"><span class="st-field__label">Latitude</span><input type="text" inputmode="decimal" data-f="lat" autocomplete="off" placeholder="38.2895"></label>
+          <label class="st-field"><span class="st-field__label">Longitude</span><input type="text" inputmode="decimal" data-f="lon" autocomplete="off" placeholder="-122.4580"></label>
+        </div>
+        <p class="st-field__hint">In Google Maps, right-click a place and click its numbers to copy them. The code opens the place in the phone's maps.</p>
+      </div>
+      <div class="st-stack" data-kind="contact" hidden>
+        <div class="st-pair">
+          <label class="st-field"><span class="st-field__label">First name</span><input type="text" data-f="first" autocomplete="off"></label>
+          <label class="st-field"><span class="st-field__label">Last name</span><input type="text" data-f="last" autocomplete="off"></label>
+        </div>
+        <label class="st-field"><span class="st-field__label">Organisation <span class="st-optional">optional</span></span><input type="text" data-f="org" autocomplete="off"></label>
+        <label class="st-field"><span class="st-field__label">Title <span class="st-optional">optional</span></span><input type="text" data-f="title" autocomplete="off"></label>
+        <label class="st-field"><span class="st-field__label">Phone <span class="st-optional">optional</span></span><input type="tel" data-f="tel" autocomplete="off"></label>
+        <label class="st-field"><span class="st-field__label">Email <span class="st-optional">optional</span></span><input type="email" data-f="email" autocomplete="off" spellcheck="false"></label>
+        <label class="st-field"><span class="st-field__label">Website <span class="st-optional">optional</span></span><input type="text" data-f="url" autocomplete="off" spellcheck="false"></label>
+        <p class="st-field__hint">A contact card holds much more than a link, so its code is denser and its picture fainter. Fill in only what is needed.</p>
+      </div>
+      <div class="st-stack" id="recentBox" hidden>
+        <div class="st-bar">
+          <p class="st-sub" id="recentLabel">Recent codes, kept in this browser</p>
+          <button class="st-btn st-btn--quiet st-btn--small" id="recentClear" data-i="delete">Clear</button>
+        </div>
+        <div class="qr-recent" id="recent" role="list" aria-labelledby="recentLabel"></div>
+      </div>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hPicture">
+      <h2 class="st-h2" id="hPicture">Picture</h2>
+      <fieldset class="st-seg">
+        <legend class="st-legend">What the code draws</legend>
+        <div class="st-seg__row">
+          <label><input type="radio" name="pic" value="photo" checked><span>Photo</span></label>
+          <label><input type="radio" name="pic" value="words"><span>Words</span></label>
+          <label><input type="radio" name="pic" value="own"><span>Logo</span></label>
+        </div>
+      </fieldset>
+      <div class="st-stack" id="uploadBox">
+        <div class="st-drop" id="upload">
+          <input type="file" id="upFile" accept="image/png,image/jpeg,image/svg+xml,image/webp,image/gif" aria-labelledby="upLead upRules">
+          <span class="st-drop__lead" id="upLead"><span data-i="upload" aria-hidden="true"></span><span id="upLeadText">Drop a photo here, or choose one</span></span>
+          <span class="st-field__hint" id="upRules">PNG, JPEG, SVG or WebP. It stays in this browser.</span>
+          <span class="st-drop__files"></span>
+        </div>
+      </div>
+      <div class="st-stack" id="photoBox">
+        <fieldset class="st-seg">
+          <legend class="st-legend">Look</legend>
+          <div class="st-seg__row">
+            <label><input type="radio" name="photoLook" value="graphic"><span>Graphic</span></label>
+            <label><input type="radio" name="photoLook" value="portrait"><span>Portrait</span></label>
+            <label><input type="radio" name="photoLook" value="poster" checked><span>Poster</span></label>
+          </div>
+        </fieldset>
+        <p class="st-sub" id="photoNote">Poster: flat shapes in the photo's own colours. Until you choose a photo, the sample is a bunch of grapes.</p>
+      </div>
+      <div id="wordsBox" class="st-stack" hidden>
+        <label class="st-field"><span class="st-field__label">Words</span>
+          <input type="text" id="words" maxlength="40" autocomplete="off" spellcheck="false" value="Pinot noir" aria-describedby="wordsHint">
+          <span class="st-field__hint" id="wordsHint">A name, a room, a tag: short is clearest. Type " / " to start a new line (up to three).</span></label>
+        <fieldset class="st-seg">
+          <legend class="st-legend">Colour of the words</legend>
+          <div class="st-swatches">
+            <label><input type="radio" name="wordColour" value="key" checked><span class="st-swatch" style="--c:#000000"></span>Black</label>
+            <label><input type="radio" name="wordColour" value="magenta"><span class="st-swatch" style="--c:#A3005A"></span>Magenta</label>
+            <label><input type="radio" name="wordColour" value="prussian"><span class="st-swatch" style="--c:#133B5C"></span>Prussian</label>
+            <label><input type="radio" name="wordColour" value="forest"><span class="st-swatch" style="--c:#1F4D2B"></span>Forest</label>
+            <label><input type="radio" name="wordColour" value="oxblood"><span class="st-swatch" style="--c:#6A1B1B"></span>Oxblood</label>
+          </div>
+        </fieldset>
+      </div>
+      <fieldset class="st-seg" id="inkChoice">
+        <legend class="st-legend">Ink for the rest of the code</legend>
+        <div class="st-swatches">
+          <label><input type="radio" name="ink" value="key" checked><span class="st-swatch" style="--c:#000000"></span>Black</label>
+          <label><input type="radio" name="ink" value="prussian"><span class="st-swatch" style="--c:#133B5C"></span>Prussian</label>
+          <label><input type="radio" name="ink" value="forest"><span class="st-swatch" style="--c:#1F4D2B"></span>Forest</label>
+          <label><input type="radio" name="ink" value="oxblood"><span class="st-swatch" style="--c:#6A1B1B"></span>Oxblood</label>
+        </div>
+      </fieldset>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hStyle">
+      <h2 class="st-h2" id="hStyle">Look</h2>
+      <fieldset class="st-seg">
+        <legend class="st-legend">How the modules are drawn</legend>
+        <div class="st-seg__row">
+          <label><input type="radio" name="style" value="liquid"><span>Liquid</span></label>
+          <label><input type="radio" name="style" value="molten"><span>Molten</span></label>
+          <label><input type="radio" name="style" value="circuit"><span>Circuit</span></label>
+          <label><input type="radio" name="style" value="dots"><span>Dots</span></label>
+          <label><input type="radio" name="style" value="squares" checked><span>Squares</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="st-seg">
+        <legend class="st-legend">Background (N)</legend>
+        <div class="st-seg__row">
+          <label><input type="radio" name="bg" value="white" checked><span>White</span></label>
+          <label><input type="radio" name="bg" value="midnight"><span>On black</span></label>
+          <label><input type="radio" name="bg" value="inverted"><span>Reversed</span></label>
+        </div>
+      </fieldset>
+      <div class="st-row" role="group" aria-label="Colour">
+        <button class="st-btn" id="solid" aria-pressed="false" title="Solid shapes (F)">Solid shapes</button>
+        <button class="st-btn" id="oneColour" aria-pressed="false" title="One colour (O)">One colour</button>
+      </div>
+      <p class="st-sub" id="styleNote">Squares: every module a square, as a printer sees it.</p>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hUse">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hUse">Where it goes</h2>
+          <p class="st-meta">Each place sets the look and the error correction that suit it. Change anything after.</p>
+        </div>
+      </header>
+      <fieldset class="st-tiles">
+        <legend class="st-vh">Where the code goes</legend>
+        <label class="st-tile"><input type="radio" name="use" value="screen"><span class="st-tile__state" aria-hidden="true">Selected</span>
+          <span class="st-tile__title">Screen or print</span><span class="st-tile__label">Full colour, for slides, cards and posters</span></label>
+        <label class="st-tile"><input type="radio" name="use" value="equipment"><span class="st-tile__state" aria-hidden="true">Selected</span>
+          <span class="st-tile__title">Tag or sign</span><span class="st-tile__label">A sturdier code, with a band for its name</span></label>
+        <label class="st-tile"><input type="radio" name="use" value="engraved"><span class="st-tile__state" aria-hidden="true">Selected</span>
+          <span class="st-tile__title">Engraved plate</span><span class="st-tile__label">One colour, square modules, a DXF</span></label>
+        <label class="st-tile"><input type="radio" name="use" value="printer"><span class="st-tile__state" aria-hidden="true">Selected</span>
+          <span class="st-tile__title">Label printer</span><span class="st-tile__label">One colour, square modules, at the printer's dots</span></label>
+      </fieldset>
+      <div class="st-bar">
+        <p class="st-sub" id="useNote" aria-live="polite"></p>
+        <button class="st-btn st-btn--small st-btn--quiet" id="useGo" data-i="arrow-down" hidden><span id="useGoText"></span></button>
+      </div>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hDensity">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hDensity">Density</h2>
+          <p class="st-meta">Fewer modules read from further away and print smaller; more draw the picture finer. Each is read back as you go.</p>
+        </div>
+      </header>
+      <fieldset class="st-tiles qr-tiles" id="tiles">
+        <legend class="st-vh">Density of the code</legend>
+      </fieldset>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hOptions">
+      <details class="st-details">
+        <summary><h2 class="st-h3" id="hOptions">More options</h2></summary>
+        <div class="st-details__body">
+          <label class="st-field"><span class="st-field__label">Any density</span>
+            <select id="size" aria-describedby="sizeHint">
+              <option value="auto" selected>Auto: chosen for this picture</option>
+              <option value="5">37 modules (version 5)</option>
+              <option value="6">41 modules (version 6)</option>
+              <option value="7">45 modules (version 7)</option>
+              <option value="8">49 modules (version 8)</option>
+              <option value="9">53 modules (version 9)</option>
+              <option value="10">57 modules (version 10)</option>
+              <option value="11">61 modules (version 11)</option>
+              <option value="12">65 modules (version 12)</option>
+              <option value="13">69 modules (version 13)</option>
+              <option value="14">73 modules (version 14)</option>
+              <option value="15">77 modules (version 15)</option>
+              <option value="16">81 modules (version 16)</option>
+            </select>
+            <span class="st-field__hint" id="sizeHint">For a density the tiles do not show. Auto takes a photo to 81 modules, its finest.</span></label>
+          <label class="st-field"><span class="st-field__label">Variant number <span class="st-optional">optional</span></span>
+            <input type="text" id="variantNo" class="st-num" inputmode="numeric" autocomplete="off" placeholder="the best of 12" aria-describedby="variantHint">
+            <span class="st-field__hint" id="variantHint">The same link, picture, density and variant number always give the same code. Empty: the best-looking of the twelve.</span></label>
+          <fieldset class="st-radios">
+            <legend class="st-legend">Error correction</legend>
+            <label class="st-radio"><input type="radio" name="ecl" value="L" checked aria-describedby="hEclL"><span>Standard (level L)</span>
+              <span class="st-radio__hint" id="hEclL" aria-hidden="true">The most room for the picture. For slides, screens and clean print.</span></label>
+            <label class="st-radio"><input type="radio" name="ecl" value="M" aria-describedby="hEclM"><span>Sturdy (level M)</span>
+              <span class="st-radio__hint" id="hEclM" aria-hidden="true">Survives about twice the damage: a scuffed label, a fold, glare. The picture is a little rougher.</span></label>
+          </fieldset>
+          <fieldset class="st-radios">
+            <legend class="st-legend">How the link is written</legend>
+            <label class="st-radio"><input type="radio" name="mode" value="exact" checked aria-describedby="hExact"><span>Exact link</span>
+              <span class="st-radio__hint" id="hExact" aria-hidden="true">Scans as the link and nothing else. Use this.</span></label>
+            <label class="st-radio"><input type="radio" name="mode" value="strict" aria-describedby="hStrict"><span>Link with a number tail</span>
+              <span class="st-radio__hint" id="hStrict" aria-hidden="true">Adds # and a run of digits to the link, by the letter of the QR standard. Only for a reader that refuses the exact form.</span></label>
+          </fieldset>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <!-- the proof: the code on its sheet, with the press's marks -->
+  <section class="ts-stage" aria-labelledby="hCode">
+    <h2 class="st-vh" id="hCode">Code</h2>
+    <div class="ts-proof">
+      <svg class="ts-reg ts-reg--t" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M11 0v22M0 11h22" stroke="currentColor" stroke-width="1.2"/></svg>
+      <svg class="ts-reg ts-reg--b" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M11 0v22M0 11h22" stroke="currentColor" stroke-width="1.2"/></svg>
+      <svg class="ts-reg ts-reg--l" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M11 0v22M0 11h22" stroke="currentColor" stroke-width="1.2"/></svg>
+      <svg class="ts-reg ts-reg--r" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M11 0v22M0 11h22" stroke="currentColor" stroke-width="1.2"/></svg>
+      <div class="ts-proof__head">
+        <p class="ts-proof__meta" id="codeMeta">Paste a link to draw its code.</p>
+        <span class="st-chip" id="stateChip" role="status">Waiting for a link</span>
+      </div>
+      <div class="ts-plate">
+        <span class="ts-crop ts-crop--tl" aria-hidden="true"></span><span class="ts-crop ts-crop--tr" aria-hidden="true"></span>
+        <span class="ts-crop ts-crop--bl" aria-hidden="true"></span><span class="ts-crop ts-crop--br" aria-hidden="true"></span>
+        <div class="qr-art" id="art" role="img" aria-label="No code yet"></div>
+      </div>
+      <div class="ts-strip" id="strip" aria-hidden="true"></div>
+      <p class="ts-slug"><span id="variantLine" aria-live="polite">—</span><span id="slugId">Code ID <b class="st-num" id="fId">—</b></span></p>
+    </div>
+    <div class="ts-tools">
+      <div class="ts-tools__group" role="group" aria-label="Variants">
+        <button class="st-btn" id="shuffle" data-i="refresh" title="Shuffle: 12 new variants (S)" disabled>Shuffle</button>
+        <button class="st-btn" id="more" data-i="search" title="Keep looking: 300 more variants for a better likeness (K)" disabled>Keep looking</button>
+        <button class="st-btn st-btn--quiet" id="best" data-i="star" title="Best of the first 12 (B)" disabled>Best</button>
+      </div>
+      <div class="ts-tools__group" role="group" aria-label="View">
+        <button class="st-btn st-btn--quiet" id="overlay" aria-pressed="false" title="Show the picture (M)">Show the picture</button>
+        <button class="st-btn st-btn--quiet" id="watch" data-i="history" title="Replay how this code was solved (W)" disabled>Watch it solve</button>
+      </div>
+    </div>
+    <div id="banner" role="status" hidden></div>
+    <dl class="ts-facts">
+      <div><dt>Scans as</dt><dd class="st-num" id="fReads">—</dd></div>
+      <div><dt>Density</dt><dd class="st-num" id="fSize">—</dd></div>
+      <div><dt>Likeness</dt><dd id="fLike">—</dd></div>
+      <div><dt>Smallest use</dt><dd id="fPrint">—</dd></div>
+    </dl>
+  </section>
+
+  <!-- the checks and the outputs -->
+  <div class="ts-check">
+    <section class="st-sheet" aria-labelledby="hGallery">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hGallery">Variants</h2>
+          <p class="st-meta" id="galleryMeta">Twelve codes for this link, each with its likeness to the picture. Choose one, shuffle for twelve more, or keep looking for better ones.</p>
+        </div>
+      </header>
+      <fieldset class="st-tiles qr-gallery-tiles" id="gallery">
+        <legend class="st-vh">Variant</legend>
+      </fieldset>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hScan">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hScan">Scan test</h2>
+          <p class="st-meta" id="scanMeta">Six ways a phone's camera sees a code, each read by ZXing.</p>
+        </div>
+        <div class="st-row">
+          <button class="st-btn st-btn--small" id="scanThis" data-i="refresh" disabled>Scan this</button>
+          <button class="st-btn st-btn--small" id="scanCam" data-i="camera" hidden>Camera</button>
+        </div>
+      </header>
+      <div class="st-table-wrap">
+        <table class="st-table">
+          <thead><tr><th scope="col">What the camera saw</th><th scope="col">Condition</th><th scope="col">Result</th></tr></thead>
+          <tbody id="scanRows"></tbody>
+        </table>
+      </div>
+      <div class="st-stack">
+        <p class="st-sub" id="labMeta">ScanLab puts the code through 120 damaged pictures (scuffs, grime, glare, blur, angles and curves, low light), each read by ZXing and by jsQR, a second reader written apart from it.</p>
+        <div class="st-row">
+          <button class="st-btn st-btn--small" id="labRun" data-i="inspection" disabled>Run ScanLab</button>
+          <button class="st-btn st-btn--small st-btn--quiet" id="labReport" data-i="report" disabled>Quality report</button>
+        </div>
+        <div class="st-progress" role="progressbar" aria-labelledby="labMeta" aria-valuemin="0" aria-valuemax="100" id="labProgress" hidden><span style="--value: 0%"></span></div>
+        <div class="st-table-wrap" id="labTable" hidden>
+          <table class="st-table">
+            <thead><tr><th scope="col">One of its pictures</th><th scope="col">Damage</th><th scope="col">ZXing</th><th scope="col">jsQR</th></tr></thead>
+            <tbody id="labRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hLabel">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hLabel">Files</h2>
+          <p class="st-meta">A band that says what the code is for, the size it prints at, and files for print shops, engravers and slides.</p>
+        </div>
+      </header>
+      <fieldset class="st-seg">
+        <legend class="st-legend">Frame</legend>
+        <div class="st-seg__row">
+          <label><input type="radio" name="frame" value="none" checked><span>None</span></label>
+          <label><input type="radio" name="frame" value="band"><span>Band with a caption</span></label>
+        </div>
+      </fieldset>
+      <label class="st-field" id="captionBox" hidden><span class="st-field__label">Caption</span>
+        <input type="text" id="caption" maxlength="40" autocomplete="off" value="Scan me" aria-describedby="captionHint">
+        <span class="st-field__hint" id="captionHint">Set on the band, in the paper's colour. Up to 40 characters.</span></label>
+      <label class="st-field"><span class="st-field__label">Width in print</span>
+        <select id="printWidth" aria-describedby="printHint"></select>
+        <span class="st-field__hint" id="printHint">The PDF's page is the label: print it at actual size (100 %).</span></label>
+      <div class="st-row">
+        <button class="st-btn" id="dlPdf" data-i="pdf" disabled>PDF at this size</button>
+        <button class="st-btn" id="dlDxf" data-i="drawing" disabled>DXF for engraving</button>
+        <button class="st-btn" id="dlVideo" data-i="video" disabled>Reveal video</button>
+      </div>
+      <label class="st-field"><span class="st-field__label">Laser kerf, for the DXF <span class="st-optional">mm</span></span>
+        <input type="text" id="kerf" inputmode="decimal" autocomplete="off" value="0" aria-describedby="kerfHint">
+        <span class="st-field__hint" id="kerfHint">The width the engraver's beam cuts. The DXF's dark parts are drawn half of it smaller all round, so what is engraved comes out true. 0 leaves them as drawn.</span></label>
+      <h3 class="st-h3" id="lpTitle">Label printer</h3>
+      <div class="st-pair" role="group" aria-labelledby="lpTitle">
+        <label class="st-field"><span class="st-field__label">Resolution</span>
+          <select id="lpDpi"><option value="203">203 dots an inch</option><option value="300" selected>300 dots an inch</option><option value="600">600 dots an inch</option></select></label>
+        <label class="st-field"><span class="st-field__label">Label</span><select id="lpSize"></select></label>
+      </div>
+      <p class="st-field__hint" id="lpHint">A picture at the printer's own dots, a whole number to each module: nothing blurs and nothing is dithered.</p>
+      <div class="st-row">
+        <button class="st-btn" id="dlLabelPng" data-i="download" disabled>One-bit PNG</button>
+        <button class="st-btn" id="dlZpl" data-i="print" disabled>ZPL for a Zebra</button>
+      </div>
+    </section>
+
+    <section class="st-sheet" aria-labelledby="hMockups">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hMockups">Where it will live</h2>
+          <p class="st-meta">The code as it is now, on a plaque, a business card, a slide and a sticker. Each downloads as a picture.</p>
+        </div>
+      </header>
+      <div class="qr-mockups-grid" id="mockups"></div>
+    </section>
+  </div>
+
+</div>
+
+  <div class="ts-wide">
+    <section class="st-sheet" aria-labelledby="hBatch">
+      <header>
+        <div class="st-sheet__titles">
+          <h2 class="st-h2" id="hBatch">Many codes at once</h2>
+          <p class="st-meta">A tag and a link a row, pasted from a spreadsheet or as CSV. Each code is drawn in the look chosen above, scan-tested, and packed into a ZIP with a sheet of labels.</p>
+        </div>
+      </header>
+      <div class="qr-batch-grid">
+        <div class="st-stack">
+          <label class="st-field"><span class="st-field__label">Tags and links</span>
+            <textarea id="batchRows" rows="8" spellcheck="false" autocomplete="off" aria-describedby="batchHint"
+              placeholder="Pinot noir, https://example.com/wines/pinot&#10;Rosé, https://example.com/wines/rose"></textarea>
+            <span class="st-field__hint" id="batchHint">Up to 200 rows. Each needs a link; the tag names its files and can be drawn into the code.</span></label>
+          <div class="st-bar">
+            <p class="st-sub" id="batchCount" aria-live="polite">No rows yet.</p>
+            <button class="st-btn st-btn--quiet" id="batchLoad" data-i="csv">Load a CSV</button>
+            <input type="file" id="batchFile" accept=".csv,.tsv,.txt,text/csv,text/plain" hidden>
+          </div>
+        </div>
+        <div class="st-stack">
+          <fieldset class="st-seg">
+            <legend class="st-legend">Each code draws</legend>
+            <div class="st-seg__row">
+              <label><input type="radio" name="batchPic" value="words" checked><span>The tag</span></label>
+              <label><input type="radio" name="batchPic" value="page"><span>The picture above</span></label>
+            </div>
+          </fieldset>
+          <fieldset class="st-seg">
+            <legend class="st-legend">On the band, with a frame</legend>
+            <div class="st-seg__row">
+              <label><input type="radio" name="batchCaption" value="tag" checked><span>The tag</span></label>
+              <label><input type="radio" name="batchCaption" value="caption"><span>The caption above</span></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend class="st-legend">Files for each code</legend>
+            <div class="st-checks">
+              <label class="st-check"><input type="checkbox" name="batchFiles" value="svg" checked><span>SVG</span></label>
+              <label class="st-check"><input type="checkbox" name="batchFiles" value="png" checked><span>PNG</span></label>
+              <label class="st-check"><input type="checkbox" name="batchFiles" value="pdf" checked><span>PDF at the print width</span></label>
+              <label class="st-check"><input type="checkbox" name="batchFiles" value="dxf"><span>DXF</span></label>
+            </div>
+          </fieldset>
+          <label class="st-field"><span class="st-field__label">Sheet of labels</span>
+            <select id="batchSheet">
+              <option value="letter" selected>Plain Letter, cut along the marks</option>
+              <option value="a4">Plain A4, cut along the marks</option>
+              <option value="avery5160">Avery 5160: 1 × 2⅝ in, 30 a sheet</option>
+              <option value="custom">Another sheet: its figures from Word</option>
+            </select></label>
+          <div class="st-stack" id="stockBox" hidden>
+            <p class="st-field__hint">In Word: Mailings, Labels, Options; choose the sheet's maker and product number, then Details. Copy its figures here.</p>
+            <div class="st-pair">
+              <label class="st-field"><span class="st-field__label">Units</span><select data-s="unit"><option value="in" selected>Inches</option><option value="mm">Millimetres</option></select></label>
+              <label class="st-field"><span class="st-field__label">Page</span><select data-s="page"><option value="letter" selected>Letter</option><option value="a4">A4</option></select></label>
+            </div>
+            <div class="st-pair">
+              <label class="st-field"><span class="st-field__label">Label width</span><input type="text" inputmode="decimal" data-s="labelW" autocomplete="off"></label>
+              <label class="st-field"><span class="st-field__label">Label height</span><input type="text" inputmode="decimal" data-s="labelH" autocomplete="off"></label>
+            </div>
+            <div class="st-pair">
+              <label class="st-field"><span class="st-field__label">Number across</span><input type="text" inputmode="numeric" data-s="cols" autocomplete="off"></label>
+              <label class="st-field"><span class="st-field__label">Number down</span><input type="text" inputmode="numeric" data-s="rows" autocomplete="off"></label>
+            </div>
+            <div class="st-pair">
+              <label class="st-field"><span class="st-field__label">Top margin</span><input type="text" inputmode="decimal" data-s="top" autocomplete="off"></label>
+              <label class="st-field"><span class="st-field__label">Side margin</span><input type="text" inputmode="decimal" data-s="side" autocomplete="off"></label>
+            </div>
+            <div class="st-pair">
+              <label class="st-field"><span class="st-field__label">Horizontal pitch</span><input type="text" inputmode="decimal" data-s="pitchX" autocomplete="off"></label>
+              <label class="st-field"><span class="st-field__label">Vertical pitch</span><input type="text" inputmode="decimal" data-s="pitchY" autocomplete="off"></label>
+            </div>
+            <label class="st-check"><input type="checkbox" data-s="round"><span>Round labels</span></label>
+          </div>
+          <div class="st-bar" id="alignBox" hidden>
+            <p class="st-sub">Print this on plain paper at actual size and hold it against a sheet before using labels.</p>
+            <button class="st-btn st-btn--small st-btn--quiet" id="batchAlign" data-i="pdf">Alignment page</button>
+          </div>
+          <div class="st-row">
+            <button class="st-btn st-btn--primary" id="batchMake" data-i="zip" disabled>Make the ZIP</button>
+            <button class="st-btn st-btn--quiet" id="batchStop" data-i="close" hidden>Stop</button>
+          </div>
+        </div>
+      </div>
+      <div class="st-stack" id="batchProgressBox" hidden>
+        <div class="st-progress" role="progressbar" aria-labelledby="batchState" aria-valuemin="0" aria-valuemax="100" id="batchProgress"><span style="--value: 0%"></span></div>
+        <p class="st-sub" id="batchState" aria-live="polite"></p>
+        <div class="st-table-wrap">
+          <table class="st-table">
+            <thead><tr><th scope="col">Tag</th><th scope="col">Link</th><th scope="col">Code</th><th scope="col">Scan test</th></tr></thead>
+            <tbody id="batchBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="st-sheet ts-notes" aria-labelledby="hHow">
+      <h2 class="st-h2" id="hHow">How it works</h2>
+      <div>
+        <p>A QR code holds more bits than a short link needs. Tessera chooses the spare bits, and the
+          error-correction bits that follow from them, so that the dark modules fall on the picture. The picture is
+          made of the code's own modules; nothing is laid on top. It is arithmetic, not AI: the same link, picture,
+          density and variant give the same code on any computer.</p>
+        <p>A photo is cut to a square, each module takes the average of the patch it covers, and the tones are
+          stretched end to end. Graphic splits them into dark and light; Portrait spreads the tones as the density
+          of dark modules; Poster makes flat shapes. Portrait and Poster keep the photo's colours: a dark module is
+          its colour deepened only as far as a phone needs, a light module a pale tint of it.</p>
+        <p>It draws twelve variants and keeps the one that looks most like the picture (its likeness is the
+          structural similarity of the two), as long as it passes every scan test. Shuffle draws twelve more; Keep
+          looking draws 300 more in order and keeps the twelve best. Each variant has a number, so a code you like
+          can be made again. Words are set in Montserrat ExtraBold from the font's own outlines.</p>
+        <p>The scan test reads the code as a phone's camera would see it six ways: close up, printed, out of focus,
+          at an angle, in dim light, through a grainy sensor. The strip under the code fills in as each is read.
+          ScanLab goes further: 120 damaged pictures, each read by two readers written apart from each other.</p>
+        <p>The page's address always holds the recipe for the code on screen. Copy recipe shares it; opening it, or
+          pasting it into the link field, makes the same code again. Back and Forward undo and redo each change.
+          Nothing you type or choose leaves this browser.</p>
+        <p>Keys, outside a text field: S shuffles, K keeps looking, B goes back to the best, F fills the shapes,
+          N steps the background, O draws one colour, M shows the picture, W watches it solve, [ and ] step the density.</p>
+      </div>
+      <details class="st-details">
+        <summary><h3 class="st-h3">Credits and licences</h3></summary>
+        <div class="st-details__body">
+          <p>The method is Russ Cox's QArt codes (2012). The QR code itself is made by Project Nayuki's QR Code
+            generator library (MIT licence). The scan tests use ZXing-C++ (Apache licence 2.0), built for the browser
+            by zxing-wasm (MIT licence); ScanLab's second reader is jsQR (Apache licence 2.0); the batch ZIP is packed
+            by fflate (MIT licence). The page is set in Archivo, and words in codes are drawn from Montserrat's
+            outlines, both under the SIL Open Font Licence 1.1. The full notices are in <a href="LICENSES.txt">LICENSES.txt</a>.
+            <span class="st-num" id="build"></span></p>
+        </div>
+      </details>
+    </section>
+    <p class="ts-foot">Tessera. The source is at <a href="https://github.com/NickCason/tessera">github.com/NickCason/tessera</a>.</p>
+  </div>
+</main>
+
+<dialog class="st-dialog" id="camDialog" aria-labelledby="camTitle">
+  <div class="st-dialog__inner">
+    <h2 class="st-h2" id="camTitle">Scan with the camera</h2>
+    <p>Point the camera at the printed code, or at the code on another screen.</p>
+    <div class="qr-cam-view"><video id="camVideo" playsinline muted></video><canvas id="camMarks" aria-hidden="true"></canvas></div>
+    <p><span class="st-chip" id="camChip" role="status">Starting the camera</span></p>
+    <p class="st-sub" id="camRead"></p>
+    <div class="st-row"><button class="st-btn" id="camClose">Close</button></div>
+  </div>
+</dialog>
+<button type="button" class="qr-peek" id="peek" hidden aria-label="Back to the code"><img id="peekArt" alt=""></button>
+<script type="module" src="app.js"></script>
+</body>
+</html>

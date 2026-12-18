@@ -1,0 +1,1554 @@
+// Tessera, the page. A link in; out comes a code that draws a photo, words or a logo with its own
+// modules: the best-looking of a pool of twelve variants that passes every scan test, in the look you choose.
+// Densities and variants are tiles, each drawn and read back as it appears.
+import { icon, mount, toast, uploadFiles, countTo, openDialog, closeDialog, busy } from '../ui/kit.js';
+import SAMPLE_PHOTO from './sample-photo.js';
+import { scene, toSVG } from '../core/render.js';
+import { framed, oneColour, surround } from '../core/frame.js';
+import { toPDF } from '../core/pdf.js';
+import { outlines, toDXF } from '../core/outline.js';
+import { prepare, drawRipple, videoType, recordReveal } from './ripple.js';
+import { initBatch } from './batch.js';
+import { checkLink } from '../core/linkcheck.js';
+import { KINDS, buildPayload, readPayload, payloadName, holdsSecret } from '../core/payload.js';
+import { playSolve } from './inside.js';
+import { reportHTML, printReport } from './report.js';
+import { LABEL_SIZES, fitDots, labelFiles } from '../core/labels.js';
+import { mockup, MOCKUPS } from '../core/mockups.js';
+import { layout, ECL } from '../core/qart.js';
+import { normaliseLink, codeId, printCm, fileStem, SETTINGS, MARK_LOOK, NIGHT, midnight, ENGINE } from '../core/code.js';
+import { MARK_SVG, SHAPES, markBox } from '../core/mark.js';
+import { rasterize, decode, readerBytes } from './check.js';
+import { CONDITIONS, LEVELS, scanTest } from './scantest.js';
+import { cameraAvailable, cameraScan } from './camera.js';
+import WORKER_SOURCE from 'virtual:worker';
+import SCANLAB_SOURCE from 'virtual:scanlab';
+import { DAMAGE, TRIALS, seedOf } from '../core/scanlab.js';
+
+const $ = (id) => document.getElementById(id);
+for (const el of document.querySelectorAll('[data-i]')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.i, { size: 18 }));
+mount();
+
+const ui = {
+  link: $('link'), art: $('art'), chip: $('stateChip'), meta: $('codeMeta'), variantLine: $('variantLine'),
+  shuffle: $('shuffle'), best: $('best'), more: $('more'), overlay: $('overlay'), solid: $('solid'), banner: $('banner'),
+  reads: $('fReads'), size: $('fSize'), like: $('fLike'), print: $('fPrint'), id: $('fId'),
+  png: $('dlPng'), svg: $('dlSvg'), copy: $('copyPng'), scanThis: $('scanThis'), scanCam: $('scanCam'),
+  scanRows: $('scanRows'), scanMeta: $('scanMeta'), tiles: $('tiles'), gallery: $('gallery'), galleryMeta: $('galleryMeta'),
+  sizeSel: $('size'), variantNo: $('variantNo'), words: $('words'), wordsBox: $('wordsBox'), uploadBox: $('uploadBox'),
+  photoBox: $('photoBox'), photoNote: $('photoNote'), upLeadText: $('upLeadText'), strip: $('strip'), slugId: $('slugId'),
+  upload: $('upload'), camDialog: $('camDialog'), camVideo: $('camVideo'), camMarks: $('camMarks'), camChip: $('camChip'), camRead: $('camRead'),
+  styleNote: $('styleNote'), oneColour: $('oneColour'), caption: $('caption'), captionBox: $('captionBox'),
+  printWidth: $('printWidth'), printHint: $('printHint'), pdf: $('dlPdf'), dxf: $('dlDxf'), video: $('dlVideo'),
+  linkCheck: $('linkCheck'), copyRecipe: $('copyRecipe'), kind: $('kind'),
+  kerf: $('kerf'), lpDpi: $('lpDpi'), lpSize: $('lpSize'), lpHint: $('lpHint'), labelPng: $('dlLabelPng'), zpl: $('dlZpl'),
+  labRun: $('labRun'), labReport: $('labReport'), labMeta: $('labMeta'), labProgress: $('labProgress'), labTable: $('labTable'), labRows: $('labRows'), recentBox: $('recentBox'), recent: $('recent'), recentClear: $('recentClear'),
+  watch: $('watch'), mockups: $('mockups'),
+  useNote: $('useNote'), useGo: $('useGo'), peek: $('peek'), peekArt: $('peekArt'),
+};
+const BORDER = SETTINGS.border;
+const FIRST_POOL = Array.from({ length: SETTINGS.variants }, (_, k) => k);
+// Keep looking: each search draws this many more variants, in order, so a link always finds the same ones.
+const DEEP = 300;
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motion === 'off';
+const WORKER_URL = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
+const worker = new Worker(WORKER_URL);
+const gen = document.querySelector('meta[name="generator"]');
+if (gen) $('build').textContent = `Build ${gen.content.replace(/^tessera /, '')}.`;
+
+// What the page asks for. solid is kept per kind of picture: off for the mark (its accepted look keeps
+// white holes), on for the others.
+const state = {
+  density: 'auto', variant: 'best', pool: FIRST_POOL, style: 'liquid', bg: 'white', one: false,
+  solid: { mark: false, words: true, markwords: true, own: true, cobrand: true, photo: false, blank: false },
+  frame: 'none', printMm: 'min',
+  engine: ENGINE,                // the engine a recipe asked for; this page's own otherwise
+  deep: null,                    // after Keep looking: { searched, key }; the pool is then the twelve best
+};
+let seq = 0;
+let cur = null;               // the request on screen
+
+const radio = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
+const mode = () => radio('mode');
+const ecl = () => radio('ecl');
+const picKind = () => radio('pic');
+const needsImage = () => picKind() === 'own' || picKind() === 'cobrand';
+// The inks: every one dark enough (luma under 100) for a phone to read as a dark module.
+const INKS = { key: '#000000', prussian: '#133B5C', forest: '#1F4D2B', oxblood: '#6A1B1B' };
+const WORD_COLOURS = { key: '#000000', magenta: '#A3005A', prussian: '#133B5C', forest: '#1F4D2B', oxblood: '#6A1B1B' };
+const photoLook = () => radio('photoLook');
+const pictureSpec = () => ({ kind: picKind(), text: ui.words.value, textColor: WORD_COLOURS[radio('wordColour')], ink: inkColour(), look: photoLook() });
+const solidOn = () => state.solid[cur ? cur.kind : picKind()];
+// The ink for the rest of the code (and a Graphic photo): one of the press's inks.
+const inkColour = () => INKS[radio('ink')] || INKS.key;
+// Background: White; On black (value midnight: the label on black, the code on its own white tile); Reversed
+// (value inverted: the code itself turned over, light on black: a reader has to try it inverted).
+const inverted = () => state.bg === 'inverted';
+// A photo none of whose variants reads every way with its pale tints is drawn safe: no tints, darker darks.
+const lookNow = () => {
+  const base = cur.safe && cur.look.safe ? cur.look.safe : cur.look;
+  const l = inverted() ? midnight(base) : base;
+  return state.one ? oneColour(l) : l;
+};
+const GROUND = NIGHT;                                   // On black's ground
+const modulesOf = (v) => 4 * v + 17;
+// A code as the page draws it: the style, the colours, and (frame: true, for the code itself, not the
+// thumbnails) the label's band.
+function sceneOf(code, { border = BORDER, draft = false, frame = false } = {}) {
+  const sc = scene(code, code.cls, lookNow(), { border, style: state.style, solid: solidOn() && !state.one, draft });
+  if (!frame) return sc;
+  const label = state.frame === 'band' ? framed(sc, { caption: ui.caption.value }) : sc;
+  return state.bg === 'midnight' ? surround(label, { colour: GROUND }) : label;
+}
+const draw = (code, { px = 10, title = '', ...opts } = {}) => toSVG(sceneOf(code, opts), { px, title });
+
+// ---------------------------------------------------------------------------------------------
+// Small views
+
+function setChip(kind, words, busy = false) {
+  ui.chip.className = 'st-chip' + (kind ? ` st-chip--${kind}` : '');
+  ui.chip.textContent = words;
+  ui.peek.setAttribute('aria-label', `Back to the code: ${words}`);
+  ui.variantLine.classList.toggle('st-busy', busy);
+}
+// A note that stands while its cause does (an image and what was done to it); a new request shows it again.
+let standing = null;
+// action: { label, run } for a button in the banner.
+function setBanner(kind, title, body = '', action = null) {
+  if (!kind) { ui.banner.hidden = true; ui.banner.innerHTML = ''; return; }
+  ui.banner.hidden = false;
+  ui.banner.className = `st-banner st-banner--${kind}`;
+  ui.banner.innerHTML = '';
+  const t = document.createElement('p'); t.className = 'st-banner__title'; t.textContent = title;
+  ui.banner.append(t);
+  if (body) { const b = document.createElement('p'); b.className = 'st-banner__body'; b.textContent = body; ui.banner.append(b); }
+  if (action) {
+    const row = document.createElement('div'); row.className = 'st-banner__actions';
+    const btn = document.createElement('button'); btn.className = 'st-btn st-btn--small'; btn.type = 'button'; btn.textContent = action.label;
+    btn.addEventListener('click', action.run);
+    row.append(btn); ui.banner.append(row);
+  }
+}
+const canCopy = () => !!(navigator.clipboard && window.ClipboardItem && window.isSecureContext);
+function setDownloads(on) {
+  ui.png.disabled = ui.svg.disabled = ui.pdf.disabled = ui.dxf.disabled = ui.copyRecipe.disabled = ui.labelPng.disabled = ui.zpl.disabled = !on;
+  ui.copy.disabled = !on || !canCopy();
+  ui.video.disabled = !on || !videoType();
+}
+function setControls(on) { ui.shuffle.disabled = ui.best.disabled = ui.more.disabled = ui.scanThis.disabled = ui.watch.disabled = ui.labRun.disabled = !on; }
+
+// A link, cut into pieces that never break inside: after :// and - or _, before / . ? # & =, and every
+// 16 characters of a long run (an ID). It wraps at its punctuation, never mid-word.
+function showBreakable(el, text) {
+  el.textContent = '';
+  const parts = text.split(/(?<=:\/\/)|(?<![:/])(?=\/)|(?=[.?#&=])|(?<=[-_])/).flatMap((p) => p.match(/.{1,16}/gsu) || ['']);
+  parts.forEach((part, i) => {
+    if (i) el.append(document.createElement('wbr'));
+    const piece = document.createElement('span');
+    piece.className = 'qr-piece';
+    piece.textContent = part;
+    el.append(piece);
+  });
+}
+
+// The scan-test table: what each simulated camera saw, the condition, the result.
+const rows = {};
+for (const c of CONDITIONS) {
+  const tr = document.createElement('tr');
+  const seen = document.createElement('td');
+  const img = document.createElement('img'); img.className = 'qr-seen'; img.alt = ''; img.hidden = true;
+  seen.append(img);
+  const name = document.createElement('td');
+  name.innerHTML = '<span></span><br><span class="st-sub"></span>';
+  name.firstChild.textContent = c.name; name.lastChild.textContent = c.how;
+  const res = document.createElement('td');
+  const chip = document.createElement('span'); chip.className = 'st-chip'; chip.textContent = 'Not run';
+  res.append(chip);
+  tr.append(seen, name, res);
+  ui.scanRows.append(tr);
+  // its patch on the proof's control strip: yellow while it is read, cyan when it reads, magenta when not
+  const patch = document.createElement('span');
+  patch.className = 'ts-patch'; patch.title = c.name;
+  patch.innerHTML = icon('check', { size: 16 }).replace('class="st-i"', 'class="st-i is-ok"') + icon('cross', { size: 16 }).replace('class="st-i"', 'class="st-i is-bad"');
+  ui.strip.append(patch);
+  rows[c.key] = { chip, img, patch };
+}
+const stripLabel = document.createElement('span'); stripLabel.className = 'ts-strip__label'; ui.strip.append(stripLabel);
+function setStrip() {
+  const ok = CONDITIONS.filter((c) => rows[c.key].patch.classList.contains('is-ok')).length;
+  const done = CONDITIONS.filter((c) => /is-(ok|bad)/.test(rows[c.key].patch.className)).length;
+  stripLabel.textContent = done ? `${ok} of ${CONDITIONS.length} read` : '';
+}
+function setRow(key, kind, words, thumb) {
+  const r = rows[key];
+  r.chip.className = 'st-chip' + (kind ? ` st-chip--${kind}` : '');
+  r.patch.className = 'ts-patch' + (kind === 'ok' ? ' is-ok' : kind === 'bad' || kind === 'warn' ? ' is-bad' : kind === 'info' ? ' is-run' : '');
+  setStrip();
+  r.chip.textContent = words;
+  if (thumb) { r.img.src = thumb; r.img.hidden = false; r.img.alt = `What the camera saw: ${CONDITIONS.find((c) => c.key === key).name}`; }
+}
+function resetRows(words = 'Not run') { for (const c of CONDITIONS) setRow(c.key, '', words); }
+
+// ---------------------------------------------------------------------------------------------
+// The picture: the mark, words, or an image of your own (drawn onto a 256 x 256 square, centred, its
+// transparency kept), whose pixels go to the worker with the ink.
+
+let own = { file: null, ready: false, failed: false, pending: 0, url: '', pixels: null, info: null };
+async function loadOwn(file) {
+  state.engine = ENGINE;                                           // a new image: this page's engine
+  const id = own.pending + 1;
+  own = { file, ready: false, failed: false, pending: id, url: '', pixels: null, info: null };
+  if (!file) { worker.postMessage({ type: 'picture', id, pixels: null }); return; }
+  const img = new Image();
+  img.src = URL.createObjectURL(file);
+  try { await img.decode(); } catch {
+    if (id !== own.pending) return;
+    own.failed = true;
+    standing = ['bad', 'This image could not be read', 'Choose a PNG, JPEG, SVG or WebP file. The code shows the mark until then.'];
+    request();
+    return;
+  } finally { URL.revokeObjectURL(img.src); }
+  const S = 256, canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const w = img.naturalWidth || S, h = img.naturalHeight || S, k = Math.min(S / w, S / h);
+  const dw = Math.round(w * k), dh = Math.round(h * k);
+  ctx.drawImage(img, Math.floor((S - dw) / 2), Math.floor((S - dh) / 2), dw, dh);
+  const px = ctx.getImageData(0, 0, S, S);
+  if (id !== own.pending) return;
+  own.url = canvas.toDataURL('image/png');
+  own.pixels = { data: px.data, width: S, height: S };
+  sendOwn();
+}
+function sendOwn() {
+  if (!own.pixels) return;
+  own.ready = false;
+  const id = ++own.pending;
+  worker.postMessage({ type: 'picture', id, pixels: { ...own.pixels, data: own.pixels.data.slice() }, ink: inkColour(), paper: MARK_LOOK.paper });
+}
+// A photo: cut to its middle square and drawn at 384 x 384; until one is chosen, the sample. Its pixels go
+// to the worker, which makes each look from them.
+let photo = { file: undefined, pending: 0, ready: false, url: '', sample: true };
+async function loadPhoto(file) {
+  state.engine = ENGINE;
+  const id = photo.pending + 1;
+  photo = { file, pending: id, ready: false, url: '', sample: !file };
+  const img = new Image();
+  const src = file ? URL.createObjectURL(file) : SAMPLE_PHOTO;
+  img.src = src;
+  try { await img.decode(); } catch {
+    if (id !== photo.pending) return;
+    standing = ['bad', 'This photo could not be read', 'Choose a PNG, JPEG or WebP file. The sample stays until then.'];
+    loadPhoto(null);
+    return;
+  } finally { if (file) URL.revokeObjectURL(src); }
+  const S = 384, canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, S, S);
+  const w = img.naturalWidth || S, h = img.naturalHeight || S, side = Math.min(w, h);
+  ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, S, S);
+  const px = ctx.getImageData(0, 0, S, S);
+  if (id !== photo.pending) return;
+  photo.url = canvas.toDataURL('image/jpeg', 0.85);
+  photo.pixels = { data: px.data, width: S, height: S };
+  worker.postMessage({ type: 'photo', id, pixels: photo.pixels });
+}
+function onPhoto(m) {
+  if (m.id !== photo.pending) return;
+  photo.ready = true;
+  syncPhotoNote();
+  if (picKind() === 'photo') request();
+}
+function onPicture(m) {
+  if (m.id !== own.pending) return;
+  own.ready = !m.error && !!m.look;
+  own.info = m.info || null;
+  standing = null;
+  if (m.error) standing = ['bad', 'This image could not be used', m.error];
+  else if (own.ready) {
+    const i = m.info;
+    if (i.share < 0.02 || i.share > 0.97) standing = ['warn', 'This image is nearly all one tone', 'The code will show little of it. A logo with clear dark and light parts works best.'];
+    else if (i.inverted) standing = ['info', 'Your image has a dark background', 'Its light parts are drawn dark, so the code reads; the background stays white.'];
+    else if (i.darkenedBy > 70) standing = ['info', 'Light colours were deepened', 'A phone needs dark modules, so the logo\'s lighter colours are drawn deeper; Solid shapes keeps their own tint around them.'];
+  }
+  request();
+}
+const syncPhotoNote = () => { ui.photoNote.textContent = PHOTO_NOTES[photoLook()] + (photo.sample ? ' Until you choose a photo, the sample is a bunch of grapes.' : ''); };
+const PHOTO_NOTES = {
+  graphic: 'Graphic: a bold stencil in one ink.',
+  portrait: 'Portrait: the tones as the density of dark modules, in the photo\'s own colours.',
+  poster: 'Poster: flat shapes in the photo\'s own colours.',
+};
+function syncPicture() {
+  const k = picKind();
+  ui.wordsBox.hidden = !(k === 'words' || k === 'markwords');
+  ui.uploadBox.hidden = !(needsImage() || k === 'photo');
+  ui.photoBox.hidden = k !== 'photo';
+  ui.upLeadText.textContent = k === 'photo' ? 'Drop a photo here, or choose one' : 'Drop a logo here, or choose one';
+  syncPhotoNote();
+  if (k === 'photo') {
+    const file = uploadFiles(ui.upload)[0] || null;
+    if (file !== photo.file) { loadPhoto(file); return; }
+    if (!photo.ready) return;                                  // the photo is on its way; it asks again
+  }
+  if (needsImage()) {
+    const file = uploadFiles(ui.upload)[0] || null;
+    if (file !== own.file) { loadOwn(file); return; }
+  }
+  request();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Asking for a code
+
+// The link doctor's findings under the link: each a banner, with the mended link and a button to use it.
+function showLinkCheck() {
+  const { issues } = kindNow() === 'link' ? checkLink(ui.link.value) : { issues: [] };
+  ui.linkCheck.textContent = '';
+  ui.linkCheck.hidden = !issues.length;
+  for (const i of issues) {
+    const b = document.createElement('div');
+    b.className = `st-banner st-banner--${i.level}`;
+    b.dataset.check = i.id;
+    const t = document.createElement('p'); t.className = 'st-banner__title'; t.textContent = i.title;
+    const body = document.createElement('p'); body.className = 'st-banner__body'; body.textContent = i.body;
+    b.append(t, body);
+    if (i.fix) {
+      const fix = document.createElement('p'); fix.className = 'st-banner__body qr-fix';
+      showBreakable(fix, i.fix);
+      const row = document.createElement('div'); row.className = 'st-banner__actions';
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'st-btn st-btn--small'; btn.textContent = 'Use this';
+      btn.addEventListener('click', () => { ui.link.value = i.fix; state.engine = ENGINE; request(); ui.link.focus(); });
+      row.append(btn);
+      b.append(fix, row);
+    }
+    ui.linkCheck.append(b);
+  }
+}
+
+// What it opens: a web address, or a kind from payload.js built from its form.
+const kindNow = () => ui.kind.value;
+const boxOf = (kind) => document.querySelector(`[data-kind="${kind}"]`);
+function fieldsOf(kind) {
+  const f = {};
+  for (const el of boxOf(kind).querySelectorAll('[data-f]')) f[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value;
+  return f;
+}
+function fillFields(kind, fields) {
+  for (const el of boxOf(kind).querySelectorAll('[data-f]')) {
+    const v = fields[el.dataset.f];
+    if (v === undefined) continue;
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+  }
+}
+const payloadNow = () => (kindNow() === 'link' ? normaliseLink(ui.link.value) : buildPayload(kindNow(), fieldsOf(kindNow())));
+function syncKind() { for (const k of KINDS) boxOf(k).hidden = k !== kindNow(); }
+
+function request({ deep = null } = {}) {
+  showLinkCheck();
+  syncUse();
+  const text = payloadNow();
+  const id = ++seq;
+  setDownloads(false);
+  setControls(false);
+  if (!text) {
+    cur = null;
+    clearCode(kindNow() === 'link' ? 'Paste a link to draw its code.' : 'Fill in the form to draw its code.');
+    setChip('', kindNow() === 'link' ? 'Waiting for a link' : 'Waiting for the form');
+    setBanner(null);
+    return;
+  }
+  if (mode() === 'strict' && text.includes('#')) {
+    cur = null;
+    clearCode('');
+    setChip('warn', 'Not drawn');
+    setBanner('warn', 'This link already has a # part', 'A number tail would change where the link goes. Choose "Exact link" under More options.');
+    return;
+  }
+  if (needsImage() && own.file && !own.ready && !own.failed) return;  // the picture is on its way; it asks again
+  const spec = pictureSpec();
+  // the twelve best of a search belong to the link and picture searched: anything else starts again
+  const key = JSON.stringify([text, mode(), ecl(), state.density, spec, state.engine, needsImage() ? own.pending : 0]);
+  if (state.deep && state.deep.key !== key) { state.deep = null; state.pool = FIRST_POOL; }
+  cur = { id, deepKey: key, text, kind: spec.kind, mode: mode(), ecl: ecl(), plan: null, code: null, look: MARK_LOOK, svg: '', scene: null, W: 0, H: 0, ranked: null, fallback: false, gallery: new Map(), busy: true };
+  if (needsImage() && standing) setBanner(...standing); else setBanner(null);
+  if (needsImage() && !own.file) setBanner('info', 'Choose an image', 'Until then the code draws the mark.');
+  syncToggles();
+  setChip('info', 'Drawing', true);
+  ui.meta.textContent = 'Drawing the picture into the code.';
+  resetRows('Waiting');
+  worker.postMessage({ type: 'make', id, text, mode: cur.mode, ecl: cur.ecl, density: state.density, variant: state.variant, pool: state.pool, picture: spec, engine: state.engine, deep });
+}
+
+function clearCode(meta) {
+  stopRipple();
+  stopSolve();
+  onScreen = null;
+  ui.art.querySelectorAll('svg, .qr-layer').forEach((n) => n.remove());
+  ui.art.setAttribute('aria-label', 'No code yet');
+  ui.meta.textContent = meta;
+  ui.variantLine.textContent = '—';
+  for (const el of [ui.reads, ui.size, ui.like, ui.print, ui.id]) el.textContent = '—';
+  resetRows();
+}
+
+worker.onmessage = (e) => {
+  const m = e.data;
+  if (m.type === 'picture') { onPicture(m); return; }
+  if (m.type === 'photo') { onPhoto(m); return; }
+  if (m.type === 'traced') { onTraced(m); return; }
+  if (!cur || m.id !== cur.id) return;                             // a newer request is on its way
+  if (m.type === 'none') {
+    clearCode('');
+    setChip('bad', 'Not drawn');
+    setBanner('bad', m.version ? `Too long for ${modulesOf(m.version)} modules` : 'Too long for a QR code',
+      m.version ? 'Choose a finer density, or a shorter link.' : 'A QR code holds up to about 2,900 characters. Use a shorter link.');
+  } else if (m.type === 'error') {
+    setChip('bad', 'Not drawn');
+    setBanner('bad', 'The code could not be drawn', m.error);
+  } else if (m.type === 'plan') onPlan(m);
+  else if (m.type === 'tile') onTile(m);
+  else if (m.type === 'variant') onVariant(m);
+  else if (m.type === 'progress') onProgress(m);
+  else if (m.type === 'code') onCode(m);
+  else if (m.type === 'done') onDone(m);
+};
+
+// ---------------------------------------------------------------------------------------------
+// Density tiles: coarse, auto (chosen for this link), fine, finer. Each draws its code and reads it back.
+
+const TILE_NAMES = { '-2': 'Coarse', 0: 'Auto', 2: 'Fine', 4: 'Finer' };
+let tileEls = new Map();
+function onPlan(m) {
+  cur.plan = m;
+  cur.look = m.look;
+  if (m.longLink) setBanner('warn', 'Long link: the picture is faint', 'Each character of the link uses bits the picture needs. A shorter link draws a cleaner picture.');
+  if (m.standIn && !needsImage()) setBanner('info', 'Type the words', 'Until then the code draws the mark.');
+  else if (m.small) setBanner('warn', 'The picture is small even at 81 modules', picKind() === 'own' || picKind() === 'cobrand'
+    ? 'Its lines or its height are too fine to read in a code. A bolder or squarer version of the logo works better.'
+    : 'Fewer or shorter words read better; type " / " where a new line should start.');
+  const same = [...tileEls.keys()].join() === m.tiles.join() && ui.tiles.dataset.rec === String(m.recommended);
+  if (!same) {
+    ui.tiles.querySelectorAll('.st-tile').forEach((t) => t.remove());
+    tileEls = new Map();
+    for (const v of m.tiles) {
+      const label = document.createElement('label');
+      label.className = 'st-tile';
+      label.innerHTML = '<input type="radio" name="density"><span class="st-tile__state" aria-hidden="true">Selected</span>'
+        + '<span class="st-tile__title"></span><span class="qr-thumb" aria-hidden="true"></span>'
+        + '<span class="st-tile__value st-num"></span><span class="st-tile__label"></span><span class="st-chip">Drawing</span>';
+      const input = label.querySelector('input');
+      input.value = String(v);
+      input.addEventListener('change', () => {
+        if (!input.checked) return;
+        state.density = v === Number(ui.tiles.dataset.rec) ? 'auto' : v;
+        state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = '';
+        request();
+      });
+      label.querySelector('.st-tile__title').textContent = TILE_NAMES[v - m.recommended];
+      label.querySelector('.st-tile__value').textContent = String(modulesOf(v));
+      label.querySelector('.st-tile__label').textContent = 'modules a side';
+      ui.tiles.append(label);
+      tileEls.set(v, label);
+    }
+    ui.tiles.dataset.rec = String(m.recommended);
+  }
+  for (const [v, label] of tileEls) {
+    label.querySelector('input').checked = state.density === 'auto' ? v === m.recommended : v === state.density;
+    const chip = label.querySelector('.st-chip');
+    chip.className = 'st-chip st-chip--info';
+    chip.textContent = 'Drawing';
+  }
+  ui.sizeSel.value = state.density === 'auto' ? 'auto' : String(state.density);
+  ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.remove());
+  ui.galleryMeta.textContent = galleryWords();
+}
+function galleryWords() {
+  if (state.deep) return `The twelve best-looking of ${state.deep.searched.toLocaleString('en-US')} variants for this link, each with its likeness. Choose one, keep looking, or go back to the first twelve with Best.`;
+  return state.pool === FIRST_POOL
+    ? 'Twelve codes for this link, each with its likeness to the picture. Choose one, shuffle for twelve more, or keep looking for better ones.'
+    : 'Twelve shuffled codes, each with its likeness. Choose one, shuffle again, or go back to the first twelve with Best.';
+}
+
+async function onTile(m) {
+  const label = tileEls.get(m.v);
+  if (!label || !m.code) return;
+  const id = cur.id;
+  (cur.tileCodes = cur.tileCodes || new Map()).set(m.v, m.code);
+  label.querySelector('.qr-thumb').innerHTML = draw(m.code, { border: 2, px: 3, draft: true });
+  label.querySelector('.st-tile__label').textContent = `modules a side, ${Math.floor(m.code.match * 100)} % match`;
+  const chip = label.querySelector('.st-chip');
+  chip.textContent = 'Reading';
+  const side = Math.round((m.code.size + 2 * BORDER) * LEVELS.closePx);
+  const text = await decode((await rasterize(draw(m.code, { px: 3, draft: true }), side)).getContext('2d').getImageData(0, 0, side, side), { invert: inverted() });
+  if (!cur || cur.id !== id) return;
+  const ok = text === m.code.text;
+  chip.className = 'st-chip ' + (ok ? 'st-chip--ok' : 'st-chip--bad');
+  chip.textContent = ok ? 'Reads' : 'Does not read';
+}
+
+// ---------------------------------------------------------------------------------------------
+// The variant gallery: every code of the pool as a tile, with its likeness.
+
+function onVariant(m) {
+  const c = m.code;
+  cur.gallery.set(c.variant, c);
+  const label = document.createElement('label');
+  label.className = 'st-tile';
+  label.innerHTML = '<input type="radio" name="variantPick"><span class="st-tile__state" aria-hidden="true">Shown</span>'
+    + '<span class="st-tile__title"></span><span class="qr-thumb" aria-hidden="true"></span>'
+    + '<span class="st-tile__value st-num"></span><span class="st-tile__label">likeness</span>';
+  const input = label.querySelector('input');
+  input.value = String(c.variant);
+  input.setAttribute('aria-label', `Variant ${c.variant}, likeness ${Math.round(c.likeness * 100)}`);
+  input.addEventListener('change', () => {
+    if (!input.checked) return;
+    state.variant = c.variant;
+    ui.variantNo.value = String(c.variant);
+    delete ui.variantNo.dataset.typed;
+    request();
+  });
+  label.querySelector('.qr-thumb').innerHTML = draw(c, { border: 2, px: 2, draft: true });
+  label.querySelector('.st-tile__title').textContent = `Variant ${c.variant}`;
+  label.querySelector('.st-tile__value').textContent = String(Math.round(c.likeness * 100));
+  ui.gallery.append(label);
+  markGallery();
+}
+function markGallery() {
+  const shown = cur && cur.code ? cur.code.variant : null;
+  for (const input of ui.gallery.querySelectorAll('input')) input.checked = Number(input.value) === shown;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The code
+
+// What the code on screen draws: the picture asked for, or the mark standing in until it is ready.
+const shownKind = () => (cur.plan && cur.plan.standIn ? 'blank' : cur.kind);
+function overlayEl(code) {
+  // the label: band and Midnight's surround included (the code sits offset modules in from its corner)
+  const W = cur.W || code.size + 2 * BORDER, H = cur.H || W, at = BORDER + ((cur.scene && cur.scene.offset) || 0);
+  const pos = `inset:auto;left:${(100 * at) / W}%;top:${(100 * at) / H}%;width:${(100 * code.size) / W}%;height:${(100 * code.size) / H}%`;
+  const kind = shownKind();
+  if (kind === 'own' && own.url) return `<img class="qr-overlay qr-layer" alt="" src="${own.url}" style="${pos}">`;
+  if (kind === 'photo' && photo.url) return `<img class="qr-overlay qr-layer" alt="" src="${photo.url}" style="${pos}">`;
+  if (kind === 'blank') return '';
+  if (kind === 'mark') {
+    const b = markBox(SHAPES);
+    return MARK_SVG.replace('<svg ', `<svg class="qr-overlay qr-layer" aria-hidden="true" preserveAspectRatio="none" style="${pos}" `)
+      .replace(/viewBox="[^"]*"/, `viewBox="${b.x} ${b.y} ${b.side} ${b.side}"`);
+  }
+  // words and compositions: the picture as the code was asked to draw it, one square a module
+  const n = code.size, look = cur.look;
+  let d = '';
+  const byColour = new Map();
+  for (let p = 0; p < n * n; p++) if (code.dark[p]) {
+    const f = code.cls[p] ? look.colors[code.cls[p]] : look.ink;
+    byColour.set(f, (byColour.get(f) || '') + `M${p % n} ${Math.floor(p / n)}h1v1h-1z`);
+  }
+  for (const [f, path] of byColour) d += `<path fill="${f}" d="${path}"/>`;
+  return `<svg class="qr-overlay qr-layer" aria-hidden="true" viewBox="0 0 ${n} ${n}" style="${pos}">${d}</svg>`;
+}
+
+// The ripple on the page: the code on screen shrinks away as the new one grows in behind the same wave,
+// from the centre out. A newer code arriving mid-way (the best so far improving) takes the place of the
+// one growing in. A frame put on or taken off changes the label's shape: that is a cut, not a ripple.
+let onScreen = null;                     // the scene on screen, for the next ripple to start from
+let rip = null;
+function ripple(from, to) {
+  const shape = (sc) => sc.H / sc.W;
+  if (rip && shape(rip.to) === shape(to)) { rip.to = prepare(to); return; }
+  stopRipple();
+  const canvas = document.createElement('canvas');
+  canvas.className = 'qr-morph';
+  canvas.setAttribute('aria-hidden', 'true');
+  ui.art.prepend(canvas);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(ui.art.clientWidth * dpr);
+  canvas.height = Math.round(ui.art.clientHeight * dpr);
+  rip = { canvas, ctx: canvas.getContext('2d'), from: from && shape(from) === shape(to) ? prepare(from) : null, to: prepare(to), t0: performance.now() };
+  const step = (now) => {
+    if (!rip) return;
+    if (drawRipple(rip.ctx, rip.from, rip.to, (now - rip.t0) / 1000)) rip.raf = requestAnimationFrame(step);
+    else stopRipple();
+  };
+  rip.raf = requestAnimationFrame(step);
+}
+function stopRipple() {
+  if (!rip) return;
+  cancelAnimationFrame(rip.raf);
+  rip.canvas.remove();
+  rip = null;
+}
+
+function showCode(base, { animate = true } = {}) {
+  const code = base;
+  const sc = sceneOf(code, { frame: true });
+  const svg = toSVG(sc, { px: 10, title: `QR code for ${code.text}` });
+  cur.base = base; cur.code = code; cur.svg = svg; cur.scene = sc; cur.W = sc.W; cur.H = sc.H;
+  if (labFor !== seedOf(svg)) resetLab();                        // a new label: ScanLab's results were another's
+  const before = onScreen;
+  onScreen = sc;
+  ui.art.style.setProperty('--qr-aspect', `${sc.W} / ${sc.H}`);
+  ui.art.querySelectorAll(':scope > svg, :scope > .qr-layer').forEach((n) => n.remove());
+  ui.art.insertAdjacentHTML('beforeend', svg);
+  showPeek(svg);
+  ui.art.insertAdjacentHTML('beforeend', overlayEl(code));
+  if (animate && !reducedMotion()) ripple(before, sc);
+  else stopRipple();
+  stopSolve();
+  const what = { words: 'words', own: 'your logo', photo: 'a photo', blank: 'nothing yet' }[shownKind()] || 'a picture';
+  ui.art.setAttribute('aria-label', `QR code for ${code.text}, drawn as ${what}`);
+  ui.meta.textContent = `Version ${code.version}, mask ${code.mask}, error correction ${code.ecl}, ${state.style}${state.bg === 'white' ? '' : `, ${state.bg}`}.`;
+  showBreakable(ui.reads, code.text);
+  ui.size.textContent = `${code.size} × ${code.size} modules`;
+  if (!$('likeNum')) ui.like.innerHTML = '<span class="st-num" id="likeNum">0</span>, and <span class="st-num"></span> of modules on the picture';
+  ui.like.lastElementChild.textContent = `${Math.floor(code.match * 100)} %`;
+  const like = Math.round(code.likeness * 100);
+  if ($('likeNum').textContent !== String(like)) countTo($('likeNum'), like, { ms: 400 });
+  ui.print.textContent = `${printCm(code)} cm wide in print, ${Math.round(sc.W * LEVELS.closePx)} px on screen`;
+  ui.id.textContent = codeId(code);
+  markGallery();
+}
+
+function variantWords(code, { searching = null } = {}) {
+  const pool = state.deep ? `${state.deep.searched.toLocaleString('en-US')} variants` : state.pool === FIRST_POOL ? 'the first twelve' : 'twelve shuffled';
+  if (searching) return `Variant ${code.variant}, the best so far: ${searching.tried.toLocaleString('en-US')} of ${searching.of.toLocaleString('en-US')} drawn`;
+  if (state.variant !== 'best') return `Variant ${code.variant}, ${ui.variantNo.dataset.typed === String(state.variant) ? 'as asked' : 'chosen'}`;
+  return `Variant ${code.variant}, the best-looking of ${pool}${cur.fallback ? ' that passes every scan test' : ''}`;
+}
+
+function onCode(m) {
+  showCode(m.code);
+  const searching = m.of > 1 ? { tried: m.tried, of: m.of } : null;
+  ui.variantLine.textContent = variantWords(m.code, { searching });
+  setChip('info', searching ? 'Searching variants' : 'Drawing', true);
+}
+function onProgress(m) {
+  if (cur.code) ui.variantLine.textContent = variantWords(cur.code, { searching: m });
+}
+function onDone(m) {
+  cur.ranked = m.ranked;
+  if (m.deep) {
+    // the search is done: its twelve best are the pool from now on (the worker keeps them), and the gallery
+    state.pool = m.deep.top;
+    state.deep = { searched: m.deep.searched, key: cur.deepKey };
+    cur.gallery = new Map();
+    ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.remove());
+    for (const code of m.ranked) onVariant({ code });
+    ui.galleryMeta.textContent = galleryWords();
+  }
+  verify({ allowFallback: state.variant === 'best' });
+}
+
+// The scan test on the code shown; in "best" mode a code that fails any condition gives way to the
+// next best-looking variant that passes all six (or, if none does, the one that passes most).
+async function verify({ allowFallback = false } = {}) {
+  if (!cur || !cur.code) return;
+  // a newer request, or a newer check of this one (a caption typed while it ran), stops this one
+  const id = cur.id, check = (cur.check = (cur.check || 0) + 1);
+  const stop = () => !cur || cur.id !== id || cur.check !== check;
+  setChip('info', 'Scan testing', true);
+  setControls(false);
+  setDownloads(false);
+  resetRows('Waiting');
+  ui.scanRows.dataset.runs = String(Number(ui.scanRows.dataset.runs || 0) + 1);
+  ui.art.dataset.scanning = '';
+  const invert = inverted();
+  const run = (code, svg, W, H, live) => scanTest(svg, W, code.text, {
+    H, paper: lookNow().paper, stop, invert, thumbs: live,
+    onEach: live ? (key, ok, text, thumb) => setRow(key, ok ? 'ok' : 'bad', ok ? 'Read' : 'Failed', thumb) : undefined,
+  });
+  let res = await run(cur.code, cur.svg, cur.W, cur.H, true);
+  if (!res) return;
+  // the next best-looking variants in turn, until one passes all six; null if a newer request stopped it
+  const others = async (res) => {
+    let keep = { code: cur.base, res };
+    for (const cand of cur.ranked) {
+      if (cand.variant === cur.base.variant) continue;
+      ui.variantLine.textContent = `Variant ${cur.code.variant} failed a scan test; trying variant ${cand.variant}`;
+      const sc = sceneOf(cand, { frame: true });
+      const r = await run(cand, toSVG(sc), sc.W, sc.H, false);
+      if (!r) return null;
+      if (r.passed > keep.res.passed) keep = { code: cand, res: r };
+      if (r.passed === r.total) break;
+    }
+    if (keep.code === cur.base) return res;
+    cur.fallback = true;
+    showCode(keep.code);
+    return run(cur.code, cur.svg, cur.W, cur.H, true);
+  };
+  if (allowFallback && res.passed < res.total && cur.ranked) {
+    res = await others(res);
+    if (!res) return;
+    // a photo with pale tints that no variant reads every way: drawn safe, from the best-looking again
+    if (res.passed < res.total && cur.look && cur.look.safe && !cur.safe && !cur.tintsAnyway && !state.one && !inverted()) {
+      cur.safe = true; cur.fallback = false;
+      ui.variantLine.textContent = 'No variant read every way with pale tints; drawing them without';
+      showCode(cur.ranked[0] || cur.base, { animate: false });
+      redrawThumbs();
+      res = await run(cur.code, cur.svg, cur.W, cur.H, true);
+      if (!res) return;
+      if (res.passed < res.total) { res = await others(res); if (!res) return; }
+    }
+  }
+  delete ui.art.dataset.scanning;
+  finish(res);
+}
+// The gallery's and the density tiles' pictures drawn again in the look now on screen.
+function redrawThumbs() {
+  for (const label of ui.gallery.querySelectorAll('.st-tile')) {
+    const c = cur.gallery.get(Number(label.querySelector('input').value));
+    if (c) label.querySelector('.qr-thumb').innerHTML = draw(c, { border: 2, px: 2, draft: true });
+  }
+  for (const [v, c] of cur.tileCodes || []) {
+    const label = tileEls.get(v);
+    if (label) label.querySelector('.qr-thumb').innerHTML = draw(c, { border: 2, px: 3, draft: true });
+  }
+}
+
+function finish(res) {
+  cur.scan = res;
+  const core = res.results.close.ok && res.results.print.ok;
+  ui.variantLine.textContent = variantWords(cur.code);
+  ui.scanMeta.textContent = `${res.passed} of ${res.total} read as the link. Six ways a phone's camera sees a code, each read by ZXing${inverted() ? ', which also tries it turned over' : ''}.`;
+  if (res.passed === res.total) setChip('ok', `Scans, ${res.passed} of ${res.total}`);
+  else if (core) setChip('warn', `Scans, ${res.passed} of ${res.total}`);
+  else {
+    setChip('bad', 'Did not scan');
+    setBanner('bad', 'This code did not read back as the link', 'Try a coarser density, another style, Shuffle for more variants, or a shorter link.');
+  }
+  if (cur.safe) setBanner('info', 'Drawn without its pale tints', 'With them, no variant read every way: a big pale area of mixed tints looks like noise to a grainy camera. The colours are on the dark modules only.',
+    { label: 'Use the tints anyway', run: () => { cur.safe = false; cur.tintsAnyway = true; setBanner(null); redrawThumbs(); restyle(); } });
+  if (inverted() && res.passed === res.total) setBanner('info', 'Reversed: test it on a phone', 'ZXing reads a code turned over, and so do most phone cameras; some older reader apps do not. On black gives the same dark look with a code every reader scans.');
+  if (recipeNote) { setBanner(...recipeNote); recipeNote = null; }
+  cur.busy = false;
+  syncPrint();
+  setControls(true);
+  setDownloads(core);
+  keepRecipe();
+  showMockups();
+  syncLabelPrinter();
+}
+
+// A frame or a caption: the same code drawn again and read again (the worker is not asked).
+function restyle() {
+  syncUse();
+  if (!cur || !cur.code) return;
+  showCode(cur.base, { animate: false });
+  syncPrint();
+  showMockups();
+  if (!cur.busy) verify({ allowFallback: false });
+}
+
+// Width in print: the smallest a phone reads well (half a millimetre a module, margin included), or
+// a common label size if this code fits it.
+const PRINT_SIZES = [[20, '20 mm'], [25.4, '1 inch label (25.4 mm)'], [30, '30 mm'], [40, '40 mm'],
+  [50.8, '2 inch label (50.8 mm)'], [75, '75 mm'], [100, '100 mm'], [150, '150 mm, a poster']];
+const mm = (v) => String(Math.round(v * 10) / 10);
+const NB = String.fromCharCode(160);             // a no-break space: a number keeps its unit
+// the label's width when its modules are the smallest that read well (Midnight's surround adds to it)
+const smallestMm = () => Math.ceil(((printCm(cur.code) * 10 * cur.W) / (cur.code.size + 2 * BORDER)) * 2) / 2;
+const printMm = () => (state.printMm === 'min' || state.printMm < smallestMm() ? smallestMm() : state.printMm);
+function syncPrint() {
+  if (!cur || !cur.code) return;
+  const min = smallestMm(), key = `${min}|${cur.H / cur.W}|${state.printMm}`;
+  if (ui.printWidth.dataset.key !== key) {
+    ui.printWidth.dataset.key = key;
+    ui.printWidth.textContent = '';
+    const add = (value, label, disabled = false) => {
+      const o = document.createElement('option');
+      o.value = String(value); o.textContent = label; o.disabled = disabled;
+      ui.printWidth.append(o);
+    };
+    add('min', `Smallest that reads well: ${mm(min)} mm`);
+    for (const [v, label] of PRINT_SIZES) if (Math.abs(v - min) >= 0.5) add(v, v < min ? `${label}: too small for this code` : label, v < min);
+    ui.printWidth.value = state.printMm === 'min' || state.printMm < min ? 'min' : String(state.printMm);
+  }
+  const w = printMm();
+  ui.printHint.textContent = `The PDF's page is the label, ${mm(w)}${NB}×${NB}${mm((w * cur.H) / cur.W)}${NB}mm: print it at actual size (100${NB}%). The DXF is drawn at the same size, in millimetres.`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Controls
+
+// Where it goes: each place sets the look and the level that suit it. The place shown is the one
+// whose settings the code has now (match: the settings that make the place; the style and background
+// of a screen or a tag are yours to choose); none, after a change of your own.
+const USES = {
+  screen: { set: { style: 'liquid', bg: 'white', one: false, ecl: 'L', frame: 'none' }, match: ['one', 'ecl', 'frame'],
+    note: 'Full colour and error correction L, which leaves the picture the most room. For print, the PDF is the label at its size.',
+    go: ['Print size and files', 'printWidth'] },
+  equipment: { set: { style: 'liquid', bg: 'white', one: false, ecl: 'M', frame: 'band' }, match: ['one', 'ecl', 'frame'],
+    note: 'Error correction M, which reads through scuffs and grime, and a band with a caption: type what it is for. ScanLab shows how the code holds up.',
+    go: ['Caption', 'caption'] },
+  engraved: { set: { style: 'squares', bg: 'white', one: true, ecl: 'M', frame: 'none' }, match: ['style', 'one', 'ecl', 'frame'],
+    note: 'One colour and square modules, which engrave with clean edges, and error correction M. Download the DXF; set the laser\'s kerf first.',
+    go: ['Kerf and DXF', 'kerf'] },
+  printer: { set: { style: 'squares', bg: 'white', one: true, ecl: 'M', frame: 'band' }, match: ['style', 'one', 'ecl', 'frame'],
+    note: 'One colour and square modules, which keep their shape at a printer\'s dots, error correction M, and a band for the tag. Choose the printer\'s resolution and label.',
+    go: ['Label printer', 'lpDpi'] },
+};
+function useNow() {
+  const now = { style: state.style, bg: state.bg, one: state.one, ecl: ecl(), frame: state.frame };
+  return Object.keys(USES).find((k) => USES[k].match.every((f) => USES[k].set[f] === now[f])) || null;
+}
+function syncUse() {
+  const u = useNow();
+  for (const i of document.querySelectorAll('input[name="use"]')) i.checked = i.value === u;
+  ui.useNote.textContent = u ? USES[u].note : 'Your own settings: choose a place to start again from its settings.';
+  ui.useGo.hidden = !u;
+  if (u) { $('useGoText').textContent = USES[u].go[0]; ui.useGo.dataset.to = USES[u].go[1]; }
+}
+function applyUse(k) {
+  const s = USES[k].set, set = (name, value) => { const el = document.querySelector(`input[name="${name}"][value="${value}"]`); if (el) el.checked = true; };
+  state.style = s.style; set('style', s.style); ui.styleNote.textContent = STYLE_NOTES[s.style];
+  state.bg = s.bg; set('bg', s.bg);
+  state.one = s.one;
+  set('ecl', s.ecl);
+  state.frame = s.frame; set('frame', s.frame); ui.captionBox.hidden = s.frame !== 'band';
+  syncToggles();
+  request();
+}
+for (const r of document.querySelectorAll('input[name="use"]')) r.addEventListener('change', () => { if (r.checked) applyUse(r.value); });
+ui.useGo.addEventListener('click', () => {
+  const el = $(ui.useGo.dataset.to);
+  if (!el) return;
+  el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  el.focus({ preventScroll: true });
+});
+
+// The code in a corner once the page is scrolled past the code (not before the page reaches it), so a
+// change made further down is seen as it is drawn; pressing it goes back to the code. It steps aside
+// from the control in focus.
+let artSeen = true, peekUrl = '';
+function showPeek(svg) {
+  if (peekUrl) URL.revokeObjectURL(peekUrl);
+  peekUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  ui.peekArt.src = peekUrl;
+  placePeek();
+}
+function placePeek() {
+  ui.peek.hidden = artSeen || !cur || !cur.code;
+  if (ui.peek.hidden) return;
+  ui.peek.classList.remove('qr-peek--left');
+  const f = document.activeElement;
+  const covers = () => {
+    if (!f || f === document.body || ui.peek.contains(f)) return false;
+    const a = f.getBoundingClientRect(), b = ui.peek.getBoundingClientRect();
+    return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
+  };
+  if (covers()) { ui.peek.classList.add('qr-peek--left'); if (covers()) ui.peek.hidden = true; }
+}
+// the code is out of sight once less than a quarter of it is left at the top of the window (read on
+// scroll, once a frame: a jump straight past it crosses no threshold an observer would see)
+let peekFrame = 0;
+const watchArt = () => {
+  if (peekFrame) return;
+  peekFrame = requestAnimationFrame(() => {
+    peekFrame = 0;
+    const r = ui.art.getBoundingClientRect();
+    const seen = r.bottom > r.height * 0.25;
+    if (seen !== artSeen) { artSeen = seen; placePeek(); }
+  });
+};
+addEventListener('scroll', watchArt, { passive: true });
+addEventListener('resize', watchArt);
+document.addEventListener('focusin', placePeek);
+ui.peek.addEventListener('click', () => {
+  ui.art.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  ui.peek.hidden = true;
+});
+
+// A style, a fill or a background draws the same modules again: the worker's cache answers at once.
+function newRequestKeepingCode() { request(); }
+function syncToggles() {
+  ui.solid.setAttribute('aria-pressed', String(solidOn() && !state.one));
+  ui.solid.disabled = state.one;                                  // one colour has no tints
+  ui.oneColour.setAttribute('aria-pressed', String(state.one));
+}
+ui.shuffle.addEventListener('click', () => {
+  state.deep = null;
+  const r = new Uint32Array(SETTINGS.variants);
+  crypto.getRandomValues(r);
+  state.pool = Array.from(r, (x) => SETTINGS.variants + (x % (1000000 - SETTINGS.variants)));
+  state.variant = 'best';
+  ui.variantNo.value = '';
+  request();
+});
+ui.best.addEventListener('click', () => {
+  state.deep = null;
+  state.pool = FIRST_POOL;
+  state.variant = 'best';
+  ui.variantNo.value = '';
+  request();
+});
+// Keep looking: the next DEEP variants, after those already searched; the twelve best of all of them.
+ui.more.addEventListener('click', () => {
+  const from = state.deep ? state.deep.searched : 0;
+  if (!state.deep) state.pool = FIRST_POOL;
+  state.variant = 'best';
+  ui.variantNo.value = '';
+  request({ deep: { from, to: from + DEEP } });
+});
+// The kit flips a toggle button's aria-pressed itself and says so with st:toggle.
+ui.overlay.addEventListener('st:toggle', (e) => { if (e.detail.pressed) ui.art.dataset.overlay = ''; else delete ui.art.dataset.overlay; });
+ui.solid.addEventListener('st:toggle', (e) => { state.solid[picKind()] = e.detail.pressed; newRequestKeepingCode(); });
+for (const r of document.querySelectorAll('input[name="bg"]')) r.addEventListener('change', () => { state.bg = radio('bg'); newRequestKeepingCode(); });
+function stepBackground() {
+  const order = ['white', 'midnight', 'inverted'];
+  const next = order[(order.indexOf(state.bg) + 1) % order.length];
+  document.querySelector(`input[name="bg"][value="${next}"]`).checked = true;
+  state.bg = next;
+  newRequestKeepingCode();
+}
+ui.oneColour.addEventListener('st:toggle', (e) => { state.one = e.detail.pressed; newRequestKeepingCode(); });
+for (const r of document.querySelectorAll('input[name="frame"]')) r.addEventListener('change', () => {
+  state.frame = radio('frame');
+  ui.captionBox.hidden = state.frame !== 'band';
+  restyle();
+});
+ui.kind.addEventListener('change', () => { syncKind(); state.engine = ENGINE; request(); });
+let formTimer = 0;
+for (const el of document.querySelectorAll('[data-kind] [data-f]')) el.addEventListener('input', () => { state.engine = ENGINE; clearTimeout(formTimer); formTimer = setTimeout(request, 260); });
+let captionTimer = 0;
+ui.caption.addEventListener('input', () => { clearTimeout(captionTimer); captionTimer = setTimeout(restyle, 250); });
+ui.printWidth.addEventListener('change', () => {
+  state.printMm = ui.printWidth.value === 'min' ? 'min' : Number(ui.printWidth.value);
+  syncPrint();
+});
+const STYLE_NOTES = {
+  liquid: 'Liquid: discs joined by bridges, as if the modules had flowed together.',
+  molten: 'Molten: the modules melted into each other, like poured metal.',
+  circuit: 'Circuit: pads and traces, like a circuit board.',
+  dots: 'Dots: every module round and apart.',
+  squares: 'Squares: every module a square, as a printer sees it. It suits photos, engraving and label printers.',
+};
+for (const r of document.querySelectorAll('input[name="style"]')) r.addEventListener('change', () => {
+  state.style = radio('style');
+  ui.styleNote.textContent = STYLE_NOTES[state.style];
+  newRequestKeepingCode();
+});
+ui.scanThis.addEventListener('click', () => verify({ allowFallback: false }));
+ui.sizeSel.addEventListener('change', () => {
+  state.density = ui.sizeSel.value === 'auto' ? 'auto' : Number(ui.sizeSel.value);
+  state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = '';
+  request();
+});
+let variantTimer = 0;
+ui.variantNo.addEventListener('input', () => {
+  clearTimeout(variantTimer);
+  variantTimer = setTimeout(() => {
+    const t = ui.variantNo.value.trim();
+    if (t && !/^\d{1,9}$/.test(t)) return;
+    state.variant = t ? Number(t) : 'best';
+    ui.variantNo.dataset.typed = t;
+    request();
+  }, 300);
+});
+let linkTimer = 0;
+ui.link.addEventListener('input', () => {
+  if (isRecipe(ui.link.value)) { clearTimeout(linkTimer); applyRecipe(ui.link.value); return; }
+  state.engine = ENGINE;                                           // a new link: this page's engine
+  clearTimeout(linkTimer); linkTimer = setTimeout(request, 220);
+});
+let wordsTimer = 0;
+ui.words.addEventListener('input', () => { state.engine = ENGINE; clearTimeout(wordsTimer); wordsTimer = setTimeout(request, 260); });
+for (const r of document.querySelectorAll('input[name="mode"], input[name="ecl"], input[name="wordColour"]')) r.addEventListener('change', request);
+for (const r of document.querySelectorAll('input[name="pic"]')) r.addEventListener('change', () => { state.engine = ENGINE; state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = ''; syncPicture(); });
+for (const r of document.querySelectorAll('input[name="ink"]')) r.addEventListener('change', () => { if (picKind() === 'own') sendOwn(); else request(); });
+for (const r of document.querySelectorAll('input[name="photoLook"]')) r.addEventListener('change', () => { state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = ''; syncPicture(); });
+// A file chosen or dropped: the picture that uses it is made again.
+$('upFile').addEventListener('change', () => { if (needsImage() || picKind() === 'photo') syncPicture(); });
+
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (document.querySelector('dialog[open]')) return;
+  const k = e.key.toLowerCase();
+  if (k === 's' && !ui.shuffle.disabled) { e.preventDefault(); ui.shuffle.click(); }
+  else if (k === 'b' && !ui.best.disabled) { e.preventDefault(); ui.best.click(); }
+  else if (k === 'k' && !ui.more.disabled) { e.preventDefault(); ui.more.click(); }
+  else if (k === 'm') { e.preventDefault(); ui.overlay.click(); }
+  else if (k === 'f') { e.preventDefault(); ui.solid.click(); }
+  else if (k === 'n') { e.preventDefault(); stepBackground(); }
+  else if (k === 'o') { e.preventDefault(); ui.oneColour.click(); }
+  else if (k === 'w' && !ui.watch.disabled) { e.preventDefault(); ui.watch.click(); }
+  else if ((k === '[' || k === ']') && cur && cur.code) {
+    e.preventDefault();
+    const v = Math.max(5, Math.min(16, cur.code.version + (k === ']' ? 1 : -1)));
+    if (v === cur.code.version) return;
+    state.density = cur.plan && v === cur.plan.recommended ? 'auto' : v;
+    state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = '';
+    request();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Downloads
+
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function pngBlob() {
+  const px = Math.ceil(2048 / cur.W);                             // whole pixels per module: crisp edges
+  const canvas = await rasterize(cur.svg, cur.W * px, cur.H * px);
+  return new Promise((res) => canvas.toBlob(res, 'image/png'));
+}
+const stem = () => fileStem(cur.code.text);
+ui.svg.addEventListener('click', () => {
+  if (!cur || !cur.code) return;
+  remember();
+  download(new Blob([cur.svg], { type: 'image/svg+xml' }), `${stem()}.svg`);
+  toast('SVG downloaded. It scales to any size.');
+});
+ui.png.addEventListener('click', async () => {
+  if (!cur || !cur.code) return;
+  remember();
+  download(await pngBlob(), `${stem()}.png`);
+  toast('PNG downloaded, about 2,000 px square.');
+});
+ui.copy.addEventListener('click', async () => {
+  if (!cur || !cur.code) return;
+  remember();
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob() })]);
+    toast('Copied. Paste it into a slide or a document.');
+  } catch {
+    toast('This browser did not allow copying. Download the PNG instead.');
+  }
+});
+if (!canCopy()) ui.copy.hidden = true;
+ui.pdf.addEventListener('click', () => {
+  if (!cur || !cur.code) return;
+  remember();
+  const w = printMm();
+  download(new Blob([toPDF(cur.scene, { widthMm: w, title: `QR code for ${cur.code.text}` })], { type: 'application/pdf' }), `${stem()}-${mm(w)}mm.pdf`);
+  toast(`PDF downloaded: the label at ${mm(w)} mm wide. Print it at actual size.`);
+});
+ui.dxf.addEventListener('click', () => {
+  if (!cur || !cur.code) return;
+  remember();
+  const w = printMm();
+  const cut = cur.scene.inner || cur.scene, cutMm = (w * cut.W) / cur.W;
+  const kerf = Math.max(0, Math.min(2, Number(String(ui.kerf.value).replace(',', '.')) || 0));
+  download(new Blob([toDXF(outlines(cut, { shrink: kerf / 2 / (cutMm / cut.W) }), { W: cut.W, H: cut.H, widthMm: cutMm })], { type: 'application/dxf' }), `${stem()}-${mm(w)}mm${kerf ? `-kerf${Math.round(kerf * 100) / 100}` : ''}.dxf`);
+  toast(`DXF downloaded: closed outlines in millimetres, ${mm(w)} mm wide.`);
+});
+// Label printers: the label size and resolution give whole dots a module; the hint says what comes out.
+// The label is the code without a Midnight surround (one ink, as the DXF).
+for (const l of LABEL_SIZES) { const o = document.createElement('option'); o.value = l.key; o.textContent = l.name; ui.lpSize.append(o); }
+ui.lpSize.value = '1x1';
+const lpSize = () => LABEL_SIZES.find((l) => l.key === ui.lpSize.value);
+const lpCut = () => cur.scene.inner || cur.scene;
+function syncLabelPrinter() {
+  if (!cur || !cur.code) return;
+  const cut = lpCut(), l = lpSize(), dpi = Number(ui.lpDpi.value), f = fitDots(cut.W, cut.H || cut.W, l, dpi);
+  ui.lpHint.textContent = f.ok
+    ? `Each module ${f.k} dots (${mm(f.moduleMm)} mm); the code is ${mm((f.k * cut.W * 25.4) / dpi)} mm wide on the ${l.name} label.${f.moduleMm < 0.4 ? ' Modules this small need a phone held close; a bigger label reads from further.' : ''}${state.bg !== 'white' ? ` ${state.bg === 'midnight' ? 'On black' : 'Reversed'} prints dark on white here: a label printer has one ink.` : ''}`
+    : `Too small: on a ${l.name} label this code gets under 2 dots a module. Choose a bigger label, a higher resolution or a coarser density.`;
+  ui.labelPng.disabled = ui.zpl.disabled = !f.ok || ui.png.disabled;
+}
+ui.lpSize.addEventListener('change', syncLabelPrinter);
+ui.lpDpi.addEventListener('change', syncLabelPrinter);
+const lpFiles = () => labelFiles(lpCut(), lpSize(), Number(ui.lpDpi.value));
+const lpName = () => `${stem()}-${lpSize().file}-${ui.lpDpi.value}dpi`;
+ui.labelPng.addEventListener('click', () => {
+  if (!cur || !cur.code) return;
+  const r = lpFiles();
+  if (!r.png) return;
+  remember();
+  download(new Blob([r.png], { type: 'image/png' }), `${lpName()}.png`);
+  toast(`One-bit PNG downloaded: ${r.fit.Wd} × ${r.fit.Hd} dots at ${ui.lpDpi.value} dots an inch.`);
+});
+ui.zpl.addEventListener('click', () => {
+  if (!cur || !cur.code) return;
+  const r = lpFiles();
+  if (!r.zpl) return;
+  remember();
+  download(new Blob([r.zpl], { type: 'text/plain' }), `${lpName()}.zpl`);
+  toast('ZPL downloaded. Send it to the printer as it is (Zebra Setup Utilities, or copy it to the printer\'s share).');
+});
+if (!videoType()) ui.video.hidden = true;
+ui.video.addEventListener('click', async () => {
+  if (!cur || !cur.code) return;
+  remember();
+  const sc = cur.scene, name = stem();
+  await busy(ui.video, async () => {
+    const v = await recordReveal(sc);
+    download(v.blob, `${name}-reveal.${v.ext}`);
+    toast(`Video downloaded: ${v.width} × ${v.height}, ${v.seconds.toFixed(1)} seconds, ${v.ext.toUpperCase()}.`);
+  }, { label: 'Recording', timeout: 30000 });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Mockups: the code where it will live, drawn again whenever the code settles.
+
+const mockupSVG = new Map();                    // mockup -> its SVG as now drawn
+const mockupTag = () => (picKind() === 'words' || picKind() === 'markwords' ? ui.words.value.trim() : state.frame === 'band' ? ui.caption.value.trim() : '');
+function showMockups() {
+  if (!cur || !cur.code) return;
+  const opened = readPayload(cur.code.text), f = opened.fields;
+  const person = opened.kind === 'contact' ? { name: [f.first, f.last].filter(Boolean).join(' '), title: f.title } : null;
+  const line = opened.kind === 'wifi' ? `Wi-Fi: ${f.ssid}` : opened.kind === 'link' ? '' : payloadName(cur.code.text);
+  const args = { codeSVG: cur.svg, W: cur.W, H: cur.H, tag: mockupTag(), link: cur.code.text, line, person };
+  const make = !ui.mockups.children.length;
+  for (const m of MOCKUPS) {
+    const svg = mockup(m.key, args);
+    let fig = ui.mockups.querySelector(`[data-mockup="${m.key}"]`);
+    if (make || !fig) {
+      fig = document.createElement('figure');
+      fig.className = 'qr-mockup';
+      fig.dataset.mockup = m.key;
+      fig.innerHTML = '<div class="qr-mockup__art" role="img"></div><figcaption><span><strong></strong><br><span class="st-sub"></span></span>'
+        + `<button class="st-btn st-btn--small st-btn--quiet" type="button">${icon('download', { size: 16 })}PNG</button></figcaption>`;
+      fig.querySelector('strong').textContent = m.name;
+      fig.querySelector('.st-sub').textContent = m.note;
+      fig.querySelector('button').setAttribute('aria-label', `Download the ${m.name.toLowerCase()} as a PNG`);
+      fig.querySelector('button').addEventListener('click', async () => {
+        if (!cur || !cur.code) return;
+        remember();
+        const file = mockupSVG.get(m.key);
+        const [, , vw, vh] = file.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number);
+        const canvas = await rasterize(file, Math.round(vw * 16), Math.round(vh * 16));
+        download(await new Promise((r) => canvas.toBlob(r, 'image/png')), `${stem()}-${m.key}.png`);
+        toast(`${m.name} downloaded.`);
+      });
+      ui.mockups.append(fig);
+    }
+    mockupSVG.set(m.key, svg);
+    const art = fig.querySelector('.qr-mockup__art');
+    art.innerHTML = svg;
+    art.setAttribute('aria-label', `${m.name}: the code for ${cur.code.text}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ScanLab: 120 damaged pictures of the label (core/scanlab.js), read by ZXing and jsQR in a worker of its
+// own. Results belong to one label; any change to it clears them.
+
+const LAB_PX = 6;                                // pixels a module in the pictures ScanLab damages
+const LAB_INTRO = ui.labMeta.textContent;
+let labWorkerOf = null, labSeq = 0, labFor = 0, labResult = null;
+// The worker, with the reader's binary sent before anything else it is asked.
+async function labWorker() {
+  if (!labWorkerOf) {
+    const w = new Worker(URL.createObjectURL(new Blob([SCANLAB_SOURCE], { type: 'text/javascript' })));
+    w.onmessage = (e) => onLab(e.data);
+    const wasm = await readerBytes();
+    w.postMessage({ type: 'wasm', wasm }, [wasm]);
+    labWorkerOf = w;
+  }
+  return labWorkerOf;
+}
+function resetLab() {
+  if (labWorkerOf && labSeq) labWorkerOf.postMessage({ type: 'stop', id: labSeq });
+  labFor = 0; labResult = null; labSeq++;
+  ui.labTable.hidden = true; ui.labProgress.hidden = true; ui.labRows.textContent = '';
+  ui.labMeta.textContent = LAB_INTRO;
+  ui.labReport.disabled = true;
+}
+const labChip = (n, of) => `st-chip st-chip--${n >= 0.75 * of ? 'ok' : n >= 0.5 * of ? 'warn' : 'bad'}`;
+async function runLab() {
+  if (!cur || !cur.code) return;
+  resetLab();
+  const id = labSeq, code = cur.code, svg = cur.svg, off = (cur.scene.offset || 0) + BORDER;
+  labFor = seedOf(svg);
+  ui.labRun.disabled = true;
+  ui.labProgress.hidden = false;
+  ui.labProgress.firstElementChild.style.setProperty('--value', '0%');
+  ui.labMeta.textContent = 'ScanLab: drawing the damaged pictures and reading them.';
+  const canvas = await rasterize(svg, cur.W * LAB_PX, cur.H * LAB_PX);
+  if (id !== labSeq) return;
+  const px = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  const g = new Uint8ClampedArray(canvas.width * canvas.height);
+  for (let i = 0; i < g.length; i++) g[i] = Math.floor((2126 * px[4 * i] + 7152 * px[4 * i + 1] + 722 * px[4 * i + 2] + 5000) / 10000);
+  const lw = await labWorker();
+  if (id !== labSeq) return;
+  lw.postMessage({ type: 'run', id, pic: { g, w: canvas.width, h: canvas.height }, px: LAB_PX,
+    area: { x: off * LAB_PX, y: off * LAB_PX, size: code.size * LAB_PX }, expected: code.text, invert: inverted(), codeKey: codeId(code), trials: TRIALS }, [g.buffer]);
+}
+function onLab(m) {
+  if (m.id !== labSeq) return;
+  if (m.type === 'progress') {
+    const pct = Math.round((100 * m.done) / m.total);
+    ui.labProgress.firstElementChild.style.setProperty('--value', `${pct}%`);
+    ui.labProgress.setAttribute('aria-valuenow', String(pct));
+    return;
+  }
+  if (m.type !== 'result') return;
+  labResult = { tally: m.tally, examples: m.examples, code: cur.code };
+  ui.labProgress.hidden = true;
+  ui.labRows.textContent = '';
+  let z = 0, j = 0, all = 0, weakest = null;
+  for (const d of DAMAGE) {
+    const t = m.tally[d.key];
+    z += t.zxing; j += t.jsqr; all += t.trials;
+    if (!weakest || t.zxing < m.tally[weakest.key].zxing) weakest = d;
+    const tr = document.createElement('tr');
+    const seen = document.createElement('td');
+    const ex = m.examples[d.key];
+    if (ex) {
+      const c = document.createElement('canvas'); c.width = ex.w; c.height = ex.h;
+      const id = c.getContext('2d').createImageData(ex.w, ex.h);
+      for (let i = 0; i < ex.g.length; i++) { id.data[4 * i] = id.data[4 * i + 1] = id.data[4 * i + 2] = ex.g[i]; id.data[4 * i + 3] = 255; }
+      c.getContext('2d').putImageData(id, 0, 0);
+      const img = document.createElement('img'); img.className = 'qr-seen'; img.src = c.toDataURL('image/png'); img.alt = `One picture with ${d.name.toLowerCase()}`;
+      seen.append(img);
+    }
+    const name = document.createElement('td');
+    name.innerHTML = '<span></span><br><span class="st-sub"></span>';
+    name.firstChild.textContent = d.name; name.lastChild.textContent = d.how;
+    const cell = (n) => { const td = document.createElement('td'); const ch = document.createElement('span'); ch.className = labChip(n, t.trials); ch.textContent = `${n} of ${t.trials}`; td.append(ch); return td; };
+    tr.append(seen, name, cell(t.zxing), cell(t.jsqr));
+    ui.labRows.append(tr);
+  }
+  ui.labTable.hidden = false;
+  const strong = DAMAGE.every((d) => m.tally[d.key].zxing >= 0.75 * m.tally[d.key].trials);
+  ui.labMeta.textContent = `ScanLab: ${z} of ${all} damaged pictures read by ZXing, ${j} by jsQR. `
+    + (strong ? 'It reads through every kind of damage.' : `${weakest.name} is where it struggles most${ecl() === 'L' ? '; Sturdy (level M) under More options holds up better' : ''}.`);
+  ui.labRun.disabled = false;
+  ui.labReport.disabled = false;
+}
+ui.labRun.addEventListener('click', runLab);
+
+// The quality report: the scan test, ScanLab and the link check as a test record, printed by the browser.
+const OPENS = { wifi: 'Joins a Wi-Fi network', phone: 'Calls a number', email: 'Starts an email', sms: 'Starts a text message', location: 'Opens a place on a map', contact: 'Saves a contact card' };
+function reportData() {
+  const code = cur.code, scan = cur.scan, lab = labResult, opened = readPayload(code.text);
+  const words = picKind() === 'words' || picKind() === 'markwords' ? ui.words.value.trim() : '';
+  const picture = { words: words ? `the words "${words}"` : 'no picture (a plain code)', own: 'a logo of its own', photo: `a photo (${photoLook()})` }[picKind()] || 'a picture';
+  const lab6 = DAMAGE.map((d, i) => {
+    const t = lab.tally[d.key];
+    return { step: `2.${i + 1}`, what: `${t.trials} pictures: ${d.name.toLowerCase()}`, how: d.how, expected: `ZXing reads at least ${Math.ceil(0.75 * t.trials)}`,
+      seen: `ZXing ${t.zxing} of ${t.trials}, jsQR ${t.jsqr} of ${t.trials}`, result: t.zxing >= 0.75 * t.trials ? 'pass' : 'fail', by: 'ScanLab' };
+  });
+  const checked = opened.kind === 'link' ? checkLink(code.text).issues.filter((i) => i.level !== 'info') : null;
+  return {
+    label: 'QR code quality report',
+    title: opened.kind === 'link' ? code.text.replace(/^https?:\/\//, '') : opened.kind === 'wifi' ? `Wi-Fi network ${opened.fields.ssid}` : payloadName(code.text),
+    ref: [codeId(code), `${code.size} × ${code.size} modules`, new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })],
+    meta: [
+      ['Opens', opened.kind === 'link' ? code.text : OPENS[opened.kind]],
+      ['Code', `Level ${code.ecl}, mask ${code.mask}, variant ${code.variant}, engine ${state.engine}`],
+      ['Look', `${picture}, ${state.style}${state.bg === 'white' ? '' : `, ${state.bg}`}${state.one ? ', one colour' : ''}${state.frame === 'band' ? ', with a band' : ''}`],
+      ['Smallest print', `${mm(smallestMm())} mm wide`],
+    ],
+    rows: [
+      ...CONDITIONS.map((c, i) => {
+        const r = scan.results[c.key];
+        return { step: `1.${i + 1}`, what: c.name, how: c.how, expected: 'Reads as what the code holds', seen: r.ok ? 'Read' : r.text ? 'Read something else' : 'Read nothing', result: r.ok ? 'pass' : 'fail', by: 'ZXing' };
+      }),
+      ...lab6,
+      checked ? { step: '3.1', what: 'The link read for problems', how: 'addresses inside a network, sign-in links, files, debris', expected: 'It opens for whoever scans it',
+        seen: checked.length ? checked.map((i) => i.title).join('; ') : 'Nothing found', result: checked.some((i) => i.level === 'bad') ? 'fail' : 'pass', by: 'Link doctor' }
+        : { step: '3.1', what: 'The link read for problems', how: '', expected: 'It opens for whoever scans it', seen: 'Not a web address', result: 'not-run', by: '' },
+    ],
+    codeSVG: cur.svg,
+    caption: `The code as tested, with its margin${state.frame === 'band' ? ' and band' : ''}. Camera conditions are simulated and read by ZXing; ScanLab's pictures come from a fixed sequence, so the same code always gets the same trials. Rates compare codes and settings; they are not a certificate.`,
+    foot: ['Tessera', codeId(code), gen ? `Build ${gen.content.replace(/^tessera /, '')}` : ''],
+  };
+}
+ui.labReport.addEventListener('click', async () => {
+  if (!cur || !cur.code || !cur.scan || !labResult) return;
+  await printReport(reportHTML(reportData()));
+});
+
+// ---------------------------------------------------------------------------------------------
+// Looking inside: the solve replayed.
+
+const grid = () => ({ n: cur.code.size, border: BORDER + (cur.scene.offset || 0), W: cur.W, H: cur.H });
+function layer(cls) {
+  let c = ui.art.querySelector(`:scope > canvas.${cls}`);
+  if (!c) { c = document.createElement('canvas'); c.className = cls; c.setAttribute('aria-hidden', 'true'); ui.art.append(c); }
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  c.width = Math.round(ui.art.clientWidth * dpr); c.height = Math.round(ui.art.clientHeight * dpr);
+  return c;
+}
+
+let solving = null, traceSeq = 0;
+function stopSolve() {
+  if (!solving) return;
+  solving.stop && solving.stop();
+  const c = ui.art.querySelector(':scope > canvas.qr-solve');
+  if (c) c.remove();
+  ui.watch.textContent = 'Watch it solve';
+  ui.watch.insertAdjacentHTML('afterbegin', icon('history', { size: 18 }));
+  if (cur && cur.code && !cur.busy) ui.variantLine.textContent = variantWords(cur.code);
+  solving = null;
+}
+ui.watch.addEventListener('click', () => {
+  if (solving) { stopSolve(); return; }
+  if (!cur || !cur.code) return;
+  const id = ++traceSeq;
+  solving = { id, code: cur.code };
+  ui.watch.textContent = 'Stop';
+  ui.watch.insertAdjacentHTML('afterbegin', icon('close', { size: 18 }));
+  const c = cur.code;
+  worker.postMessage({ type: 'trace', id, text: c.text, version: c.version, variant: c.variant, mode: cur.mode, ecl: c.ecl, picture: pictureSpec(), engine: state.engine });
+});
+function onTraced(m) {
+  if (!solving || m.id !== solving.id || !cur || cur.code !== solving.code) return;
+  if (m.error || !m.trace) { stopSolve(); toast('The solve could not be replayed.'); return; }
+  const c = cur.code, L = layout(c.version, ECL[c.ecl]);
+  const look = lookNow();
+  const play = playSolve(layer('qr-solve'), { ...grid(), isFn: L.isFn, fixed: m.trace.fixed, promised: m.trace.promised, modules: c.modules, dark: c.dark, cls: c.cls,
+    look: { paper: look.paper, ink: look.ink, colors: look.colors } }, {
+    reduced: reducedMotion(),
+    onPhase: (words) => { ui.variantLine.textContent = words; },
+  });
+  solving.stop = play.stop;
+  play.done.then((finished) => { if (finished && solving && solving.id === m.id) stopSolve(); });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recipes: everything that makes the code on screen, as the page's address (#etqr=1&link=...). Opening
+// it, or pasting it into the link field of any copy of this page, makes the same code again. Only text
+// that starts so, or an address whose # part does, is a recipe: a link of its own never is.
+
+let recipeNote = null;                         // said once, with the code a recipe asked for
+const recipePart = (text) => {
+  const t = String(text || '').trim();
+  if (t.startsWith('etqr=1&')) return t;
+  const at = t.indexOf('#etqr=1&');
+  return at >= 0 && !/\s/.test(t) ? t.slice(at + 1) : null;
+};
+const isRecipe = (text) => { const r = recipePart(text); return !!r && new URLSearchParams(r).has('link'); };
+function recipeOf() {
+  if (!cur || !cur.code) return '';
+  const p = new URLSearchParams();
+  const kind = picKind();
+  p.set('etqr', '1');
+  p.set('ev', String(state.engine));
+  p.set('link', cur.text);
+  p.set('pic', kind);
+  if (kind === 'words' || kind === 'markwords') { p.set('words', ui.words.value); p.set('wc', radio('wordColour')); }
+  if (kind === 'own' || kind === 'cobrand' || kind === 'photo' || kind === 'words') p.set('ink', radio('ink'));
+  if (kind === 'photo') p.set('pl', photoLook());
+  p.set('d', state.density === 'auto' ? 'auto' : String(state.density));
+  // the best of the first twelve says so; any other code (shuffled, chosen, a fall-back) by its number
+  p.set('v', state.variant === 'best' && state.pool === FIRST_POOL && !cur.fallback ? 'best' : String(cur.code.variant));
+  p.set('s', state.style);
+  if (state.bg !== 'white') p.set('bg', state.bg);
+  if (state.one) p.set('o', '1');
+  p.set('solid', solidOn() ? '1' : '0');
+  if (state.frame === 'band') { p.set('f', 'band'); p.set('cap', ui.caption.value); }
+  if (state.printMm !== 'min') p.set('w', String(state.printMm));
+  if (ecl() !== 'L') p.set('ecl', ecl());
+  if (mode() !== 'exact') p.set('mode', mode());
+  return p.toString();
+}
+let written = '';                                // the recipe of the code on screen (in the address, or about to be)
+function keepRecipe() {
+  if (cur && holdsSecret(cur.text)) {                             // a Wi-Fi password stays in the code only
+    written = '';
+    if (location.hash) try { history.replaceState(null, '', location.pathname + location.search); } catch { /* fine */ }
+    return;
+  }
+  const r = recipeOf(), first = firstWrite, back = fromHistory;
+  firstWrite = fromHistory = false;
+  if (!r) return;
+  // the recipe on screen, whoever wrote the address: Back or Forward to any other is applied
+  const same = location.hash.slice(1) === r;
+  written = r;
+  if (same) return;
+  // each settled change is a step Back undoes (changes within a moment of each other, typing say, are
+  // one step); the first code, and a code that Back or Forward brought, only take the address
+  const now = performance.now(), push = !first && !back && now - pushedAt > PUSH_GAP;
+  try {
+    if (push) { history.pushState(null, '', '#' + r); pushedAt = now; } else history.replaceState(null, '', '#' + r);
+  } catch { /* a page that cannot change its address keeps working */ }
+}
+const PUSH_GAP = 1500;
+let firstWrite = true, fromHistory = false, pushedAt = -Infinity;
+// A recipe put into the address of an open page (typed, pasted, a link followed, Back or Forward) is used at once.
+addEventListener('hashchange', () => { if (location.hash.slice(1) !== written && isRecipe(location.hash)) { fromHistory = true; applyRecipe(location.hash); } });
+// Returns true if text held a recipe, now on the form and asked for.
+function applyRecipe(text) {
+  if (!isRecipe(text)) return false;
+  const p = new URLSearchParams(recipePart(text));
+  if (!p.get('link')) return false;
+  // the engine that made it (recipes from before engines were numbered are engine 1)
+  const ev = Number(p.get('ev')) || 1;
+  state.engine = Math.min(ev, ENGINE);
+  recipeNote = ev > ENGINE ? ['warn', 'This recipe comes from a newer version of this page',
+    `It was made by engine ${ev}; this page has engine ${ENGINE}, so the code may differ. Ask for the latest file.`]
+    : ev < ENGINE ? ['info', `Made as the recipe asks, with engine ${ev}`,
+      `This page's engine ${ENGINE} sets words and images more legibly, which can change the code. Redraw with it only if the code has not gone out yet.`,
+      { label: `Redraw with engine ${ENGINE}`, run: () => { state.engine = ENGINE; recipeNote = null; setBanner(null); request(); } }] : null;
+  const set = (name, value) => { const el = document.querySelector(`input[name="${name}"][value="${CSS.escape(String(value))}"]`); if (el) { el.checked = true; return true; } return false; };
+  const opened = readPayload(p.get('link'));
+  ui.kind.value = opened.kind;
+  syncKind();
+  if (opened.kind === 'link') ui.link.value = p.get('link'); else fillFields(opened.kind, opened.fields);
+  if (!set('pic', p.get('pic') || 'photo')) set('pic', 'photo');
+  if (p.has('pl')) set('photoLook', p.get('pl'));
+  if (p.has('words')) ui.words.value = p.get('words').slice(0, 40);
+  if (p.has('wc')) set('wordColour', p.get('wc'));
+  if (p.has('ink')) set('ink', p.get('ink'));
+  const d = p.get('d');
+  state.density = d && /^\d{1,2}$/.test(d) && Number(d) >= 1 && Number(d) <= 40 ? Number(d) : 'auto';
+  ui.sizeSel.value = String(state.density);
+  if (ui.sizeSel.value !== String(state.density)) ui.sizeSel.value = 'auto';
+  const v = p.get('v');
+  state.pool = FIRST_POOL;
+  state.deep = null;
+  state.variant = v && /^\d{1,9}$/.test(v) ? Number(v) : 'best';
+  ui.variantNo.value = state.variant === 'best' ? '' : String(state.variant);
+  if (state.variant === 'best') delete ui.variantNo.dataset.typed; else ui.variantNo.dataset.typed = String(state.variant);
+  const st = p.get('s');
+  if (STYLE_NOTES[st]) { state.style = st; set('style', st); ui.styleNote.textContent = STYLE_NOTES[st]; }
+  // n=1 (before backgrounds had names) was the code turned over: Inverted
+  state.bg = ['midnight', 'inverted'].includes(p.get('bg')) ? p.get('bg') : p.get('n') === '1' ? 'inverted' : 'white';
+  set('bg', state.bg);
+  state.one = p.get('o') === '1';
+  if (p.has('solid')) state.solid[radio('pic')] = p.get('solid') === '1';
+  state.frame = p.get('f') === 'band' ? 'band' : 'none';
+  set('frame', state.frame);
+  ui.captionBox.hidden = state.frame !== 'band';
+  if (p.has('cap')) ui.caption.value = p.get('cap').slice(0, 40);
+  const w = Number(p.get('w'));
+  state.printMm = w > 0 && w <= 1000 ? w : 'min';
+  set('ecl', p.get('ecl') === 'M' ? 'M' : 'L');
+  set('mode', p.get('mode') === 'strict' ? 'strict' : 'exact');
+  syncPicture();
+  return true;
+}
+ui.copyRecipe.addEventListener('click', async () => {
+  if (!cur || !cur.code) return;
+  if (holdsSecret(cur.text)) { toast('This code holds a Wi-Fi password, so its recipe is not copied.'); return; }
+  remember();
+  const r = '#' + recipeOf();
+  const text = /^https?:$/.test(location.protocol) ? location.href.split('#')[0] + r : r;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(/^https?:$/.test(location.protocol) ? 'Recipe copied: a link that opens this code.' : 'Recipe copied. Paste it into the link field of any copy of this page to make this code.');
+  } catch {
+    toast('This browser did not allow copying. The recipe is in the address bar.');
+  }
+});
+
+// Recent codes: the last eight downloaded or copied, kept in this browser (localStorage) only.
+const RECENT_KEY = 'tessera-recent', RECENT_MAX = 8;
+function recentList() {
+  try { const l = JSON.parse(localStorage.getItem(RECENT_KEY)); return Array.isArray(l) ? l.filter((e) => e && isRecipe(e.recipe || '')) : []; } catch { return []; }
+}
+// A tile's label, short enough for the tile: the words drawn, else the link's last part, else its host.
+// The whole link is the tile's tooltip.
+function labelOf() {
+  const words = picKind() === 'words' || picKind() === 'markwords' ? ui.words.value.trim() : '';
+  const named = payloadName(cur.text);
+  if (named && !words) return named.slice(0, 24);
+  let host = '', last = '';
+  try { const u = new URL(cur.text); host = u.hostname.replace(/^www\./, ''); last = u.pathname.split('/').filter(Boolean).pop() || ''; } catch { host = cur.text; }
+  return (words || last || host).slice(0, 24);
+}
+async function remember() {
+  if (!cur || !cur.code || holdsSecret(cur.text)) return;
+  const recipe = recipeOf(), label = labelOf();
+  const h = Math.round((96 * cur.H) / cur.W);
+  const thumb = (await rasterize(cur.svg, 96, h)).toDataURL('image/png');
+  const list = [{ recipe, label, link: cur.text, thumb }, ...recentList().filter((e) => e.recipe !== recipe)].slice(0, RECENT_MAX);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch { /* full or refused: the list stays as it was */ }
+  drawRecent();
+}
+function drawRecent() {
+  const list = recentList();
+  ui.recentBox.hidden = !list.length;
+  ui.recent.textContent = '';
+  for (const e of list) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'listitem');
+    b.title = `Make this code again: ${e.link || e.label}`;
+    const img = document.createElement('img'); img.alt = ''; img.src = /^data:image\/png;base64,/.test(e.thumb) ? e.thumb : '';
+    const span = document.createElement('span');
+    showBreakable(span, String(e.label).slice(0, 24));             // breaks only at its punctuation
+    b.append(img, span);
+    b.addEventListener('click', () => applyRecipe(e.recipe));
+    ui.recent.append(b);
+  }
+}
+ui.recentClear.addEventListener('click', () => { try { localStorage.removeItem(RECENT_KEY); } catch { /* nothing kept */ } drawRecent(); });
+
+// ---------------------------------------------------------------------------------------------
+// Scan with camera: the code it finds is outlined, like a scanner's.
+
+let stopCamera = null;
+if (cameraAvailable()) ui.scanCam.hidden = false;
+function outline(corners) {
+  const v = ui.camVideo, cv = ui.camMarks;
+  cv.width = v.clientWidth; cv.height = v.clientHeight;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!corners || !v.videoWidth) return;
+  const k = Math.min(cv.width / v.videoWidth, cv.height / v.videoHeight);
+  const ox = (cv.width - v.videoWidth * k) / 2, oy = (cv.height - v.videoHeight * k) / 2;
+  ctx.strokeStyle = '#0094D4';                                   // the press's cyan: it read
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'miter';
+  ctx.beginPath();
+  corners.forEach((p, i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, ox + p.x * k, oy + p.y * k));
+  ctx.closePath();
+  ctx.stroke();
+}
+ui.scanCam.addEventListener('click', () => {
+  ui.camRead.textContent = '';
+  ui.camChip.className = 'st-chip st-chip--info';
+  ui.camChip.textContent = 'Starting the camera';
+  outline(null);
+  openDialog('#camDialog');
+  let clearTimer = 0;
+  stopCamera = cameraScan(ui.camVideo, {
+    invert: inverted(),
+    onStatus(s) {
+      if (s === 'looking') { ui.camChip.className = 'st-chip st-chip--info'; ui.camChip.textContent = 'Looking for a code'; }
+      if (s === 'refused') { ui.camChip.className = 'st-chip st-chip--bad'; ui.camChip.textContent = 'No camera'; ui.camRead.textContent = 'The browser did not give the page a camera. Allow it, or check the code with a phone.'; }
+    },
+    onRead(text, corners) {
+      const ok = cur && cur.code && text === cur.code.text;
+      ui.camChip.className = 'st-chip ' + (ok ? 'st-chip--ok' : 'st-chip--warn');
+      ui.camChip.textContent = ok ? 'Read as the link' : 'Read a different code';
+      showBreakable(ui.camRead, text);
+      outline(corners);
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => outline(null), 700);
+    },
+  });
+});
+ui.camDialog.addEventListener('close', () => { if (stopCamera) { stopCamera(); stopCamera = null; } outline(null); });
+$('camClose').addEventListener('click', () => closeDialog('#camDialog'));
+
+// Many codes at once, with this page's style, colours and frame.
+initBatch({
+  newWorker: () => new Worker(WORKER_URL),
+  prime: (w) => {
+    if (photo.pixels) w.postMessage({ type: 'photo', id: 0, pixels: photo.pixels });
+    if (own.pixels) w.postMessage({ type: 'picture', id: 0, pixels: own.pixels, ink: inkColour(), paper: MARK_LOOK.paper });
+  },
+  pictureSpec,
+  settings: () => ({
+    style: state.style, bg: state.bg, one: state.one, solid: (kind) => !!state.solid[kind],
+    frame: state.frame, caption: ui.caption.value, printMm: state.printMm, ecl: ecl(), mode: mode(), engine: ENGINE,
+    textColor: WORD_COLOURS[radio('wordColour')], ink: inkColour(),
+  }),
+  styleLook: (look) => { const l = inverted() ? midnight(look) : look; return state.one ? oneColour(l) : l; },
+  download, toast,
+});
+
+// A reload can restore the form's choices: start from what the form shows.
+syncKind();
+state.style = radio('style');
+ui.styleNote.textContent = STYLE_NOTES[state.style];
+state.frame = radio('frame');
+ui.captionBox.hidden = state.frame !== 'band';
+if (ui.sizeSel.value !== 'auto') state.density = Number(ui.sizeSel.value);
+if (/^\d{1,9}$/.test(ui.variantNo.value.trim())) { state.variant = Number(ui.variantNo.value.trim()); ui.variantNo.dataset.typed = ui.variantNo.value.trim(); }
+drawRecent();
+if (!applyRecipe(location.hash)) syncPicture();   // a recipe in the address, else the form; draws the first code
