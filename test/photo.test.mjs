@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { photoPicture, PHOTO_LOOKS } from '../src/core/photo.js';
 import { encodeVariant, autoVersion } from '../src/core/code.js';
+import { photoLikeness, encodeAtVersion } from '../src/core/qart.js';
 import { readBarcodes, prepareZXingModule } from 'zxing-wasm/reader';
 
 prepareZXingModule({ overrides: { wasmBinary: readFileSync(new URL('../node_modules/zxing-wasm/dist/reader/zxing_reader.wasm', import.meta.url)) } });
@@ -141,3 +142,30 @@ test('at 137 modules too, a photo\'s safe look has a variant that reads through 
   }
   assert.ok(ok);
 });
+
+test('Portrait is solved for the photo\'s tones: closer to the photo than the plain solve, and its variants differ', () => {
+  const pic = photoPicture(BUSY, { look: 'portrait' }), n = 4 * 16 + 17, base = pic.baseFor(n);
+  assert.equal(base.shaded, true);
+  const shaded = encodeVariant(LINK, 16, 0, { mode: 'exact', picture: pic });
+  // the same outlines and order, solved plainly (no tone)
+  const plain = encodeAtVersion(LINK, 16, () => ({ ...base, tone: null, ties: 'light-scatter', seed: 0 }));
+  const blurDark = (() => { const t = Float64Array.from(base.tone, (v) => 1 - v); return t; })();
+  // photoLikeness wants the photo blurred as encodeAtVersion blurs it: compare the two codes' own scores
+  assert.ok(shaded.likeness > photoLikeness(n, plain.modules, blurTwiceForTest(n, blurDark)), 'closer to the photo');
+  const v1 = encodeVariant(LINK, 16, 1, { mode: 'exact', picture: pic });
+  let differ = 0;
+  for (let p = 0; p < n * n; p++) differ += shaded.modules[p] !== v1.modules[p];
+  assert.ok(differ / (n * n) > 0.1, `variants 0 and 1 differ in ${(100 * differ / (n * n)).toFixed(1)} % of modules`);
+});
+// the blur encodeAtVersion applies to the photo before comparing (1 4 6 4 1, twice over)
+function blurTwiceForTest(n, a) {
+  const K = [1, 4, 6, 4, 1];
+  let cur = a;
+  for (let pass = 0; pass < 2; pass++) {
+    const t = new Float64Array(n * n), o = new Float64Array(n * n);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 0, w = 0; for (let i = -2; i <= 2; i++) { const xx = x + i; if (xx >= 0 && xx < n) { s += K[i + 2] * cur[y * n + xx]; w += K[i + 2]; } } t[y * n + x] = s / w; }
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 0, w = 0; for (let i = -2; i <= 2; i++) { const yy = y + i; if (yy >= 0 && yy < n) { s += K[i + 2] * t[yy * n + x]; w += K[i + 2]; } } o[y * n + x] = s / w; }
+    cur = o;
+  }
+  return cur;
+}

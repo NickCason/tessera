@@ -281,7 +281,7 @@ function onPicture(m) {
 const syncPhotoNote = () => { ui.photoNote.textContent = PHOTO_NOTES[photoLook()] + (photo.sample ? ' Until you choose a photo, the sample is a bunch of grapes.' : ''); };
 const PHOTO_NOTES = {
   graphic: 'Graphic: a bold stencil in one ink.',
-  portrait: 'Portrait: the tones as the density of dark modules, in the photo\'s own colours.',
+  portrait: 'Portrait: light and shade as the photo has them, dithered around the modules the code must keep, outlines first, in the photo\'s own colours.',
   poster: 'Poster: flat shapes in the photo\'s own colours.',
 };
 function syncPicture() {

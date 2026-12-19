@@ -14,7 +14,8 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
 - **Photo** (the default): a photo is cut to a square and drawn at 81 modules a side, in one of three
   looks.
   - Graphic: a bold stencil in one ink.
-  - Portrait: the tones as the density of dark modules, in the photo's own colours.
+  - Portrait: light and shade as the photo has them, in its own colours: the outlines first, then the
+    tones, dithered around the modules error correction forces (below).
   - Poster: flat shapes in the photo's own colours.
   The sample photo, AI-generated cube grapes, stays until you choose one.
 - **Words**, in Montserrat ExtraBold outlines, in one of five inks. No words gives a plain code.
@@ -38,11 +39,17 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
 1. Each module is the mean colour of the patch of photo it covers.
 2. Its lightness is stretched between the photo's 2nd and 98th percentiles (a blank photo is not
    stretched), then the mid-tones are deepened a little.
-3. The look decides which modules want to be dark: Otsu's threshold (Graphic, Poster) or Floyd-Steinberg
-   error diffusion at module size (Portrait).
+3. Otsu's threshold splits the photo into dark and light: Graphic and Poster draw that split, and Portrait
+   takes it as the outlines to settle first.
 4. Portrait and Poster take 32 colours by k-means. A dark module is its colour deepened to luma 85 at
    most; a light module is a pale tint of it, luma 225 at least.
 5. The solver decides the picture's edges first, with a little extra towards the centre.
+6. Portrait is solved for the photo's tones themselves (dot diffusion through the code's constraints). The
+   solver knows each module's final colour the moment it decides it, including the fifth or so that
+   error correction forces, so whatever one gets wrong passes to the neighbours not yet decided. Its
+   variants differ in where each module tips from light to dark, so they are different codes, and they
+   are ranked by how much they look like the photo, both blurred. Measured on the Pearl at 117 modules:
+   the blurred code is about 28 % closer to the blurred photo than with the earlier Portrait.
 
 Two rules exist because a phone has to read the result.
 

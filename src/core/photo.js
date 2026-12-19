@@ -3,10 +3,12 @@
 //   1 each module is the mean of the patch of photo it covers (fractional edges weighted), on white
 //   2 its lightness is stretched so the photo's 2nd and 98th percentiles span dark to light, then a curve
 //     close to a gamma of 1.15 deepens the mid-tones a little
-//   3 the look decides which modules want to be dark:
-//       graphic   lightness split by Otsu's threshold, one ink: a bold stencil
-//       portrait  Floyd-Steinberg error diffusion at module resolution (serpentine): tones as module density
-//       poster    Otsu's split again, in the photo's colours: flat shapes
+//   3 the look decides which modules want to be dark (Otsu's split of the lightness, for every look):
+//       graphic   that split, one ink: a bold stencil
+//       portrait  the split for the outlines (they are decided first), then the tones themselves: the solver
+//                 dithers them around the modules error correction forces (qart.js solveShaded), in the
+//                 photo's colours. Its likeness is measured against the photo, blurred.
+//       poster    the split in the photo's colours: flat shapes
 //   4 portrait and poster take the photo's colours: 32 by k-means (seeded by lightness, so the same photo
 //     always gives the same colours); a dark module is its colour deepened only as far as a phone needs
 //     (luma 85 at most), a light module a pale tint of it (luma 225 at least, at most half colour)
@@ -107,22 +109,6 @@ function otsu(t) {
   return (at + 0.5) / 256;
 }
 
-// Floyd-Steinberg at module resolution, serpentine: 1 where the module wants to be dark.
-function dither(t, n) {
-  const e = Float64Array.from(t), dark = new Uint8Array(n * n);
-  for (let r = 0; r < n; r++) {
-    const d = r % 2 === 0 ? 1 : -1;
-    for (let k = 0; k < n; k++) {
-      const c = d === 1 ? k : n - 1 - k, p = r * n + c, v = e[p], q = v < 0.5 ? 0 : 1;
-      dark[p] = q === 0 ? 1 : 0;
-      const err = v - q;
-      const put = (rr, cc, w) => { if (rr >= 0 && rr < n && cc >= 0 && cc < n) e[rr * n + cc] += err * w; };
-      put(r, c + d, 7 / 16); put(r + 1, c - d, 3 / 16); put(r + 1, c, 5 / 16); put(r + 1, c + d, 1 / 16);
-    }
-  }
-  return dark;
-}
-
 // K colours by k-means over the modules' colours, seeded by lightness quantiles: { centres, of } (of: per module).
 function palette(rgb, n) {
   const N = n * n, order = Array.from({ length: N }, (_, p) => p)
@@ -157,8 +143,8 @@ export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper
     if (cache.has(n)) return cache.get(n);
     const rgb = areaAverage(pixels, n), t = tones(rgb, n);
     let dark;
-    if (look === 'portrait') dark = dither(t, n);
-    else { const at = otsu(t); dark = Uint8Array.from(t, (v) => (v < at ? 1 : 0)); }
+    const at = otsu(t);
+    dark = Uint8Array.from(t, (v) => (v < at ? 1 : 0));
     const prio = priorities(n, dark), half = (n - 1) / 2;
     const every = tune.flatEvery ?? DEEP_EVERY, deepFlat = priorities(n, dark, tune.deepR ?? DEEP_R);
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
@@ -187,7 +173,8 @@ export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper
         }
       }
     }
-    const t0 = { n, dark, cls, prio };
+    // tone: each module's lightness, 0 to 1. Portrait is solved for it (step 3)
+    const t0 = { n, dark, cls, prio, tone: t, shaded: look === 'portrait' };
     cache.set(n, t0);
     return t0;
   }

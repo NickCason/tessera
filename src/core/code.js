@@ -21,6 +21,7 @@ export const SETTINGS = {
 };
 const LIFTS = [0.04, 0.08, 0.12, 0.16];      // variants 1 and up cycle through these
 const JITTER = 0.02;                          // and nudge the ranking by up to this much, seeded
+const SHADE_NUDGE = 0.1;                      // a shaded variant's thresholds, nudged by up to half this, seeded
 
 // The mark's look: black tiles and a magenta one, black ink and finder rings, one magenta finder centre,
 // on white. The engine uses it when no picture is given; the page always gives one.
@@ -66,7 +67,11 @@ export function variantTarget(base, k) {
   for (let i = 0; i < prio.length; i++) {
     prio[i] = base.prio[i] + (base.dark[i] ? 0 : lift) + (k ? (JITTER * scatter(i * 31 + k * 104729)) / 4294967296 : 0);
   }
-  return { n: base.n, dark: base.dark, cls: base.cls, prio, ties: SETTINGS.ties, seed: k };
+  const t = { n: base.n, dark: base.dark, cls: base.cls, prio, ties: SETTINGS.ties, seed: k };
+  // a shaded picture is solved for its tone (qart.js solveShaded); its variants also differ in where
+  // each module tips from light to dark, so they are different codes, not near-copies
+  if (base.shaded) { t.tone = base.tone; t.nudge = k ? SHADE_NUDGE : 0; }
+  return t;
 }
 
 // One variant at one version (null if the text does not fit).

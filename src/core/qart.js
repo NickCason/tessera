@@ -302,6 +302,114 @@ function solveBlock(L, blk, stream, target, xbits, promised) {
   for (let v = 0; v < nv; v++) xbits[s0 + vars[v]] = x[v];
 }
 
+// The shaded solve: dot diffusion through the code's own constraints. A target with a tone (each module's
+// lightness, 0 to 1) is solved row by row in one order across all blocks (most important first, as the
+// plain solve). Taking a row decides its module: a free row is set to what the module's remaining tone
+// asks (dark at half or more, by a threshold that variants nudge); a row that depends on rows already
+// taken is decided by them (error correction forces it). Either way the difference between the tone
+// asked and the module given passes to the neighbours not yet taken, orthogonal ones twice as much as
+// diagonal ones (Knuth's dot diffusion). So what the forced modules get wrong is made up around them,
+// and the light and shade come out as the photo has them. All 8 masks at once, as in the plain solve.
+// Plain arithmetic in a fixed order: the same input gives the same code in every engine.
+const DOT = [[-1, 0, 2], [1, 0, 2], [0, -1, 2], [0, 1, 2], [-1, -1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, 1]];
+export function solveShaded(L, stream, target, promised = null) {
+  const n = L.size, N = n * n;
+  // each block's system, as solveBlock builds it, kept for one pass over all of them
+  const sys = L.blocks.map((blk) => {
+    const { dStart, dLen, cw } = blk, eccLen = L.eccLen, s0 = dStart * 8;
+    const vars = [];
+    for (let t = 0; t < dLen * 8; t++) if (stream.free[s0 + t]) vars.push(t);
+    const nv = vars.length, W = Math.max(1, (nv + 31) >>> 5), nRows = (dLen + eccLen) * 8;
+    const rows = new Uint32Array(nRows * W), base = new Uint8Array(nRows);
+    vars.forEach((t, v) => { rows[t * W + (v >>> 5)] |= 1 << (v & 31); });
+    const baseBytes = new Array(dLen).fill(0);
+    for (let t = 0; t < dLen * 8; t++) { base[t] = stream.val[s0 + t]; if (base[t]) baseBytes[t >>> 3] |= 0x80 >>> (t & 7); }
+    const { div, units } = eccUnits(dLen, eccLen);
+    const baseEcc = QrCode.reedSolomonComputeRemainder(baseBytes, div);
+    for (let m = 0; m < eccLen; m++) for (let i = 0; i < 8; i++) base[(dLen + m) * 8 + i] = (baseEcc[m] >>> (7 - i)) & 1;
+    for (let v = 0; v < nv; v++) {
+      const e = units[vars[v]], word = v >>> 5, bit = 1 << (v & 31);
+      for (let m = 0; m < eccLen; m++) {
+        const byte = e[m];
+        if (!byte) continue;
+        for (let i = 0; i < 8; i++) if (byte & (0x80 >>> i)) rows[((dLen + m) * 8 + i) * W + word] |= bit;
+      }
+    }
+    const pos = new Int32Array(nRows);
+    for (let t = 0; t < dLen + eccLen; t++) for (let i = 0; i < 8; i++) pos[t * 8 + i] = L.bitPos[cw[t] * 8 + i];
+    return { s0, vars, nv, W, nRows, rows, base, pos, nb: 0,
+      basis: new Uint32Array(nv * W), pivWord: new Int32Array(nv), pivBit: new Int32Array(nv), pivCol: new Int32Array(nv), bRhs: new Uint8Array(nv) };
+  });
+  // one order for every row of every block: most important first, then the plain solve's tie-breaks
+  const order = [];
+  sys.forEach((sy, b) => { for (let r = 0; r < sy.nRows; r++) order.push([b, r]); });
+  const tie = TIES[target.ties || 'light-scatter'], pr = target.prio;
+  order.sort((a, c) => {
+    const pa = sys[a[0]].pos[a[1]], pc = sys[c[0]].pos[c[1]];
+    return (pr[pc] - pr[pa]) || tie(target, pa, pc) || (a[0] - c[0]) || (a[1] - c[1]);
+  });
+  // the darkness each module still asks for, under each mask; the threshold each module is set by
+  const want = Array.from({ length: 8 }, () => Float64Array.from(target.tone, (t) => 1 - t));
+  const amp = target.nudge || 0, seed = target.seed | 0;
+  const thr = Float64Array.from({ length: N }, (_, p) => 0.5 + (amp ? amp * (scatter(p * 31 + seed * 104729) / 4294967296 - 0.5) : 0));
+  const taken = new Uint8Array(N);
+  for (let p = 0; p < N; p++) if (L.isFn[p]) taken[p] = 1;          // the fixed patterns take no tone
+  const r = new Uint32Array(Math.max(...sys.map((sy) => sy.W)));
+  for (const [b, row] of order) {
+    const sy = sys[b], W = sy.W, p = sy.pos[row];
+    let any = 0;
+    for (let w = 0; w < W; w++) { r[w] = sy.rows[row * W + w]; any |= r[w]; }
+    let S = 0;                                                        // the rows it depends on, per mask
+    if (any) for (let kk = 0; kk < sy.nb; kk++) {
+      if (r[sy.pivWord[kk]] & sy.pivBit[kk]) { const o = kk * W; for (let w = 0; w < W; w++) r[w] ^= sy.basis[o + w]; S ^= sy.bRhs[kk]; }
+    }
+    let pw = -1;
+    if (any) for (let w = 0; w < W; w++) if (r[w]) { pw = w; break; }
+    const mask = L.maskBits[p];
+    let dark;
+    if (pw >= 0) {
+      dark = 0;
+      for (let m = 0; m < 8; m++) if (want[m][p] >= thr[p]) dark |= 1 << m;
+      const pb = r[pw] & -r[pw];
+      sy.basis.set(r.subarray(0, W), sy.nb * W);
+      sy.pivWord[sy.nb] = pw; sy.pivBit[sy.nb] = pb; sy.pivCol[sy.nb] = pw * 32 + (31 - Math.clz32(pb));
+      sy.bRhs[sy.nb] = (dark ^ mask ^ (sy.base[row] ? 0xFF : 0) ^ S) & 0xFF;
+      sy.nb++;
+      if (promised) promised.push(p);
+    } else dark = ((sy.base[row] ? 0xFF : 0) ^ S ^ mask) & 0xFF;      // forced: what the rows taken make it
+    taken[p] = 1;
+    const y = (p / n) | 0, x = p - y * n;
+    let ws = 0;
+    for (const [dy, dx, w] of DOT) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < n && xx >= 0 && xx < n && !taken[yy * n + xx]) ws += w; }
+    if (!ws) continue;
+    for (let m = 0; m < 8; m++) {
+      const e = want[m][p] - ((dark >>> m) & 1);
+      if (!e) continue;
+      for (const [dy, dx, w] of DOT) {
+        const yy = y + dy, xx = x + dx;
+        if (yy >= 0 && yy < n && xx >= 0 && xx < n && !taken[yy * n + xx]) want[m][yy * n + xx] += (e * w) / ws;
+      }
+    }
+  }
+  // back-substitution, as in the plain solve
+  const xbits = new Uint8Array(L.dataCw * 8);
+  for (const sy of sys) {
+    const xv = new Uint8Array(sy.nv);
+    for (let kk = sy.nb - 1; kk >= 0; kk--) {
+      let acc = sy.bRhs[kk];
+      const o = kk * sy.W;
+      for (let w = 0; w < sy.W; w++) {
+        let bits = sy.basis[o + w];
+        if (w === sy.pivWord[kk]) bits &= ~sy.pivBit[kk];
+        while (bits) { const bb = bits & -bits; acc ^= xv[w * 32 + (31 - Math.clz32(bb))]; bits ^= bb; }
+      }
+      xv[sy.pivCol[kk]] = acc;
+    }
+    for (let v = 0; v < sy.nv; v++) xbits[sy.s0 + sy.vars[v]] = xv[v];
+  }
+  return xbits;
+}
+
 // The solve, step by step, for "Watch it solve": the modules the link fixes (its own data bits), then
 // the modules the solver chose for the picture, most important first across all blocks (each block is
 // solved on its own; merged by the same priority each used). Everything else follows from those.
@@ -311,7 +419,7 @@ export function traceSolve(text, ver, targetFor, { ecl = Ecc.LOW, mode = 'exact'
   if (!stream) return null;
   const target = targetFor(L.size);
   const promised = [];
-  solveFreeBits(L, stream, target, promised);
+  if (target.tone) solveShaded(L, stream, target, promised); else solveFreeBits(L, stream, target, promised);
   const fixed = [];
   for (const blk of L.blocks) for (let t = 0; t < blk.dLen * 8; t++) {
     if (!stream.free[blk.dStart * 8 + t]) fixed.push(L.bitPos[blk.cw[t >>> 3] * 8 + (t & 7)]);
@@ -397,6 +505,45 @@ export function likeness(n, modules, dark) {
   return sum / cnt;
 }
 
+// Likeness for a shaded target: how much the code looks like the photo from a little way off. The modules
+// and the photo's darkness are both blurred (1 4 6 4 1, twice over: about 1.4 modules), then compared by
+// SSIM over 7 x 7 windows, every other module. The finder corners are left out.
+function blurTwice(n, a) {
+  let cur = a;
+  for (let pass = 0; pass < 2; pass++) {
+    const t = new Float64Array(n * n), o = new Float64Array(n * n);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      let s = 0, w = 0;
+      for (let i = -2; i <= 2; i++) { const xx = x + i; if (xx >= 0 && xx < n) { s += K5[i + 2] * cur[y * n + xx]; w += K5[i + 2]; } }
+      t[y * n + x] = s / w;
+    }
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      let s = 0, w = 0;
+      for (let i = -2; i <= 2; i++) { const yy = y + i; if (yy >= 0 && yy < n) { s += K5[i + 2] * t[yy * n + x]; w += K5[i + 2]; } }
+      o[y * n + x] = s / w;
+    }
+    cur = o;
+  }
+  return cur;
+}
+export function photoLikeness(n, modules, photoBlurred) {
+  const a = blurTwice(n, modules), b = photoBlurred, C1 = 0.0001, C2 = 0.0009;
+  let sum = 0, cnt = 0;
+  for (let y = 3; y < n - 3; y += 2) for (let x = 3; x < n - 3; x += 2) {
+    if ((y < 11 && x < 11) || (y < 11 && x >= n - 11) || (y >= n - 11 && x < 11)) continue;
+    let ma = 0, mb = 0, aa = 0, bb = 0, ab = 0;
+    for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+      const q = (y + i) * n + x + j, u = a[q], v = b[q];
+      ma += u; mb += v; aa += u * u; bb += v * v; ab += u * v;
+    }
+    ma /= 49; mb /= 49;
+    const va = aa / 49 - ma * ma, vb = bb / 49 - mb * mb, cv = ab / 49 - ma * mb;
+    sum += ((2 * ma * mb + C1) * (2 * cv + C2)) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
+    cnt++;
+  }
+  return sum / cnt;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Making a code: one version (all 8 masks, the best kept) or a range of versions.
 
@@ -406,7 +553,9 @@ export function encodeAtVersion(text, ver, targetFor, { ecl = Ecc.LOW, mode = 'e
   const stream = (mode === 'strict' ? streamStrict : streamExact)(text, ver, L.dataCw);
   if (!stream) return null;
   const target = targetFor(L.size);
-  const xbits = solveFreeBits(L, stream, target);
+  const shaded = !!target.tone;
+  const xbits = shaded ? solveShaded(L, stream, target) : solveFreeBits(L, stream, target);
+  const photoBlurred = shaded ? blurTwice(L.size, Float64Array.from(target.tone, (t) => 1 - t)) : null;
   let best = null;
   for (let m = 0; m < 8; m++) {
     const data = dataCodewords(L, stream, xbits, m);
@@ -418,7 +567,7 @@ export function encodeAtVersion(text, ver, targetFor, { ecl = Ecc.LOW, mode = 'e
       modules[p] = d;
       if (!L.isFn[p]) { tot++; hit += d === target.dark[p] ? 1 : 0; }
     }
-    const like = likeness(n, modules, target.dark);
+    const like = shaded ? photoLikeness(n, modules, photoBlurred) : likeness(n, modules, target.dark);
     // The mask that looks most like the picture; ties go to more matching modules, then the lower mask.
     if (!best || like > best.like || (like === best.like && hit > best.hit))
       best = { mask: m, data, modules, hit, tot, like };
