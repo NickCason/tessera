@@ -352,6 +352,9 @@ export function solveShaded(L, stream, target, promised = null) {
   const want = Array.from({ length: 8 }, () => Float64Array.from(target.tone, (t) => 1 - t));
   const amp = target.nudge || 0, seed = target.seed | 0;
   const thr = Float64Array.from({ length: N }, (_, p) => 0.5 + (amp ? amp * (scatter(p * 31 + seed * 104729) / 4294967296 - 0.5) : 0));
+  // frames of a moving picture (target.prev: the frame before's modules): a module leans towards staying as
+  // it was by target.hold, so only what the picture really moved changes, and the frames flow
+  if (target.prev && target.hold) for (let p = 0; p < N; p++) thr[p] += target.prev[p] ? -target.hold : target.hold;
   const taken = new Uint8Array(N);
   for (let p = 0; p < N; p++) if (L.isFn[p]) taken[p] = 1;          // the fixed patterns take no tone
   const r = new Uint32Array(Math.max(...sys.map((sy) => sy.W)));
@@ -548,7 +551,7 @@ export function photoLikeness(n, modules, photoBlurred) {
 // Making a code: one version (all 8 masks, the best kept) or a range of versions.
 
 // targetFor(size) -> { dark, prio, cls }. Returns null if the text does not fit this version.
-export function encodeAtVersion(text, ver, targetFor, { ecl = Ecc.LOW, mode = 'exact' } = {}) {
+export function encodeAtVersion(text, ver, targetFor, { ecl = Ecc.LOW, mode = 'exact', mask = null } = {}) {
   const L = layout(ver, ecl);
   const stream = (mode === 'strict' ? streamStrict : streamExact)(text, ver, L.dataCw);
   if (!stream) return null;
@@ -558,6 +561,7 @@ export function encodeAtVersion(text, ver, targetFor, { ecl = Ecc.LOW, mode = 'e
   const photoBlurred = shaded ? blurTwice(L.size, Float64Array.from(target.tone, (t) => 1 - t)) : null;
   let best = null;
   for (let m = 0; m < 8; m++) {
+    if (mask !== null && m !== mask) continue;                       // a mask asked for (frames that must match)
     const data = dataCodewords(L, stream, xbits, m);
     const qr = new QrCode(ver, ecl, data, m);
     const n = L.size, modules = new Uint8Array(n * n);
