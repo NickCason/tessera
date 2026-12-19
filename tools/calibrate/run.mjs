@@ -7,7 +7,13 @@ import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT || 'playwright');
 const root = new URL('../../', import.meta.url).pathname;
-const js = (await build({ entryPoints: [root + 'tools/calibrate/entry.js'], bundle: true, format: 'esm', write: false })).outputFiles[0].text;
+// the scan worker, as the page has it: bundled and handed over as a string
+const scanSource = (await build({ entryPoints: [root + 'src/app/scan-worker.js'], bundle: true, format: 'iife', write: false })).outputFiles[0].text;
+const js = (await build({ entryPoints: [root + 'tools/calibrate/entry.js'], bundle: true, format: 'esm', write: false,
+  plugins: [{ name: 'virtual-scan', setup(b) {
+    b.onResolve({ filter: /^virtual:scan$/ }, () => ({ path: 'scan', namespace: 'virtual' }));
+    b.onLoad({ filter: /.*/, namespace: 'virtual' }, () => ({ contents: 'export default ' + JSON.stringify(scanSource), loader: 'js' }));
+  } }] })).outputFiles[0].text;
 const html = `<!doctype html><meta charset="utf-8"><body><script type="module">${js}</script>`;
 const b = await chromium.launch();
 const pg = await b.newPage();
@@ -23,6 +29,15 @@ const links = ['https://www.example.org/', 'https://example.com/feedback', 'http
   'https://forms.example.com/Pages/ResponsePage.aspx?id=Q2FzZVN0dWR5LXRlc3NlcmEtY2FsaWJyYXRpb24tbG9uZy1saW5rLXRoYXQtaXMtbm90LXJlYWwu'];
 const cases = [];
 for (const t of links) for (const v of (t.length > 100 ? [13, 15] : [6, 8, 11])) for (const k of [0, 3, 777]) cases.push([t, v, k]);
+if (process.env.EQUIV) {
+  const styles = ['liquid', 'molten', 'circuit', 'dots', 'squares'];
+  const t0 = Date.now();
+  const r = await pg.evaluate((a) => window.equiv(a), { cases: cases.filter((c, i) => i % 3 === 0), styles });
+  console.log(`compared ${r.compared} condition results (SVG path against scene path): ${r.differ.length} differ (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+  for (const d of r.differ) console.log('  ', d);
+  await b.close();
+  process.exit(0);
+}
 const sets = [
   ['current', {}],
   ['firmer', { closePx: 2.5, focusPx: 1.8, angleDeg: 15, shear: 0.2, contrast: 0.4, grain: 32 }],

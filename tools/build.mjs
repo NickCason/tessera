@@ -16,21 +16,21 @@ mkdirSync(dist + 'single', { recursive: true });
 
 // The workers, as strings the page turns into Blobs: one file, no separate worker to serve.
 // virtual:worker is the solver; virtual:scanlab runs ScanLab's damaged pictures through both readers.
-const workerOf = async (file) => (await build({ entryPoints: [at(file)], bundle: true, format: 'iife', minify: true,
+const workerOf = async (file) => (await build({ entryPoints: [at(file)], bundle: true, format: 'iife', minify: !process.env.NOMINIFY,
   write: false, target: 'es2020', legalComments: 'none' })).outputFiles[0].text;
-const workers = { worker: await workerOf('src/app/worker.js'), scanlab: await workerOf('src/app/scanlab-worker.js') };
+const workers = { worker: await workerOf('src/app/worker.js'), scanlab: await workerOf('src/app/scanlab-worker.js'), scan: await workerOf('src/app/scan-worker.js') };
 
 let commit = 'uncommitted';
 try { commit = execSync('git rev-parse --short HEAD', { cwd: root }).toString().trim() + (execSync('git status --porcelain', { cwd: root }).toString().trim() ? '+changes' : ''); } catch { /* not a repo */ }
 
 await build({
-  entryPoints: [at('src/app/app.js')], bundle: true, format: 'esm', minify: true, target: 'es2020',
+  entryPoints: [at('src/app/app.js')], bundle: true, format: 'esm', minify: !process.env.NOMINIFY, target: 'es2020',
   outfile: dist + 'app.js', legalComments: 'none',
   banner: { js: `/* Tessera, build ${commit}. Third-party notices: LICENSES.txt */` },
   plugins: [{
     name: 'virtual-worker',
     setup(b) {
-      b.onResolve({ filter: /^virtual:(worker|scanlab)$/ }, (a) => ({ path: a.path.slice(8), namespace: 'virtual' }));
+      b.onResolve({ filter: /^virtual:(worker|scanlab|scan)$/ }, (a) => ({ path: a.path.slice(8), namespace: 'virtual' }));
       b.onLoad({ filter: /.*/, namespace: 'virtual' }, (a) => ({ contents: 'export default ' + JSON.stringify(workers[a.path]), loader: 'js' }));
     },
   }],

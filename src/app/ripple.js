@@ -6,18 +6,12 @@
 // ring and centre share a centre and grow together. A frame's band and words come in as one piece,
 // after the code. Frames are drawn from the scene, so what moves is exactly what is downloaded.
 
+import { shapePath } from './paint.js';
+
 const clamp = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeOutBack = (u) => { const c = 1.45; const v = u - 1; return 1 + (c + 1) * v * v * v + c * v * v; };
 const easeIn = (u) => u * u;
 
-function shapePath(s) {
-  const p = new Path2D();
-  if (s.t === 'circle') p.arc(s.cx, s.cy, s.r, 0, 2 * Math.PI);
-  else if (s.t === 'rect') p.rect(s.x, s.y, s.w, s.h);
-  else if (s.t === 'rrect') p.roundRect(s.x, s.y, s.w, s.h, s.r);
-  else { const q = s.pts; p.moveTo(q[0], q[1]); for (let i = 2; i < q.length; i += 2) p.lineTo(q[i], q[i + 1]); p.closePath(); }
-  return p;
-}
 function centre(s) {
   if (s.t === 'circle') return [s.cx, s.cy];
   if (s.t !== 'poly') return [s.x + s.w / 2, s.y + s.h / 2];

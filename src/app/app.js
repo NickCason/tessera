@@ -19,10 +19,11 @@ import { layout, ECL } from '../core/qart.js';
 import { normaliseLink, codeId, printCm, fileStem, SETTINGS, MARK_LOOK, NIGHT, midnight, ENGINE } from '../core/code.js';
 import { MARK_SVG, SHAPES, markBox } from '../core/mark.js';
 import { rasterize, decode, readerBytes } from './check.js';
-import { CONDITIONS, LEVELS, scanTest } from './scantest.js';
+import { CONDITIONS, LEVELS, scanScene, readScene, startScanWorker } from './scantest.js';
 import { cameraAvailable, cameraScan } from './camera.js';
 import WORKER_SOURCE from 'virtual:worker';
 import SCANLAB_SOURCE from 'virtual:scanlab';
+import SCAN_SOURCE from 'virtual:scan';
 import { DAMAGE, TRIALS, seedOf } from '../core/scanlab.js';
 
 const $ = (id) => document.getElementById(id);
@@ -53,6 +54,8 @@ const DEEP = 300;
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motion === 'off';
 const WORKER_URL = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
 const worker = new Worker(WORKER_URL);
+// the scan test runs in a worker of its own, so a code of any size is read without holding up the page
+startScanWorker(URL.createObjectURL(new Blob([SCAN_SOURCE], { type: 'text/javascript' })));
 const gen = document.querySelector('meta[name="generator"]');
 if (gen) $('build').textContent = `Build ${gen.content.replace(/^tessera /, '')}.`;
 
@@ -385,7 +388,7 @@ function clearCode(meta) {
   stopRipple();
   stopSolve();
   onScreen = null;
-  ui.art.querySelectorAll('svg, .qr-layer').forEach((n) => n.remove());
+  ui.art.querySelectorAll(':scope > .qr-faces, :scope > .qr-layer').forEach((n) => n.remove());
   ui.art.setAttribute('aria-label', 'No code yet');
   ui.meta.textContent = meta;
   ui.variantLine.textContent = '—';
@@ -400,6 +403,7 @@ worker.onmessage = (e) => {
   if (m.type === 'traced') { onTraced(m); return; }
   if (!cur || m.id !== cur.id) return;                             // a newer request is on its way
   if (m.type === 'none') {
+    dropStale();
     clearCode('');
     setChip('bad', 'Not drawn');
     setBanner('bad', m.version ? `Too long for ${modulesOf(m.version)} modules` : 'Too long for a QR code',
@@ -463,9 +467,13 @@ function onPlan(m) {
     chip.textContent = 'Drawing';
   }
   ui.sizeSel.value = state.density === 'auto' ? 'auto' : String(state.density);
-  ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.remove());
+  staleGallery();
   ui.galleryMeta.textContent = galleryWords();
 }
+// The gallery's tiles stay where they are, dimmed, until a new tile takes each one's place: the panel
+// never empties and refills (which made everything below it jump).
+const staleGallery = () => ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.classList.add('is-stale'));
+const dropStale = () => ui.gallery.querySelectorAll('.st-tile.is-stale').forEach((t) => t.remove());
 function galleryWords() {
   if (state.deep) return `The twelve best-looking of ${state.deep.searched.toLocaleString('en-US')} variants for this link, each with its likeness. Choose one, keep looking, or go back to the first twelve with Best.`;
   return state.pool === FIRST_POOL
@@ -478,12 +486,12 @@ async function onTile(m) {
   if (!label || !m.code) return;
   const id = cur.id;
   (cur.tileCodes = cur.tileCodes || new Map()).set(m.v, m.code);
-  label.querySelector('.qr-thumb').innerHTML = draw(m.code, { border: 2, px: 3, draft: true });
+  label.querySelector('.qr-thumb').replaceChildren(thumbOf(m.code));
   label.querySelector('.st-tile__label').textContent = `modules a side, ${Math.floor(m.code.match * 100)} % match`;
   const chip = label.querySelector('.st-chip');
   chip.textContent = 'Reading';
   const side = Math.round((m.code.size + 2 * BORDER) * LEVELS.closePx);
-  const text = await decode((await rasterize(draw(m.code, { px: 3, draft: true }), side)).getContext('2d').getImageData(0, 0, side, side), { invert: inverted() });
+  const text = await readScene(sceneOf(m.code, { draft: true }), side, side, { invert: inverted() });
   if (!cur || cur.id !== id) return;
   const ok = text === m.code.text;
   chip.className = 'st-chip ' + (ok ? 'st-chip--ok' : 'st-chip--bad');
@@ -496,25 +504,31 @@ async function onTile(m) {
 function onVariant(m) {
   const c = m.code;
   cur.gallery.set(c.variant, c);
-  const label = document.createElement('label');
-  label.className = 'st-tile';
-  label.innerHTML = '<input type="radio" name="variantPick"><span class="st-tile__state" aria-hidden="true">Shown</span>'
-    + '<span class="st-tile__title"></span><span class="qr-thumb" aria-hidden="true"></span>'
-    + '<span class="st-tile__value st-num"></span><span class="st-tile__label">likeness</span>';
+  // a tile waiting for its new code takes it in place (the same element: nothing moves); else a new tile
+  let label = ui.gallery.querySelector('.st-tile.is-stale');
+  if (!label) {
+    label = document.createElement('label');
+    label.className = 'st-tile';
+    label.innerHTML = '<input type="radio" name="variantPick"><span class="st-tile__state" aria-hidden="true">Shown</span>'
+      + '<span class="st-tile__title"></span><span class="qr-thumb" aria-hidden="true"></span>'
+      + '<span class="st-tile__value st-num"></span><span class="st-tile__label">likeness</span>';
+    const input = label.querySelector('input');
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      state.variant = Number(input.value);
+      ui.variantNo.value = input.value;
+      delete ui.variantNo.dataset.typed;
+      request();
+    });
+    ui.gallery.append(label);
+  }
   const input = label.querySelector('input');
   input.value = String(c.variant);
   input.setAttribute('aria-label', `Variant ${c.variant}, likeness ${Math.round(c.likeness * 100)}`);
-  input.addEventListener('change', () => {
-    if (!input.checked) return;
-    state.variant = c.variant;
-    ui.variantNo.value = String(c.variant);
-    delete ui.variantNo.dataset.typed;
-    request();
-  });
-  label.querySelector('.qr-thumb').innerHTML = draw(c, { border: 2, px: 2, draft: true });
+  label.querySelector('.qr-thumb').replaceChildren(thumbOf(c));
   label.querySelector('.st-tile__title').textContent = `Variant ${c.variant}`;
   label.querySelector('.st-tile__value').textContent = String(Math.round(c.likeness * 100));
-  ui.gallery.append(label);
+  label.classList.remove('is-stale');
   markGallery();
 }
 function markGallery() {
@@ -583,7 +597,30 @@ function stopRipple() {
   rip = null;
 }
 
-function showCode(base, { animate = true } = {}) {
+// Every new code melts in over the one on screen: it comes in blurred and faint and clears, never a cut.
+// The browser's compositor runs it, so it stays smooth while the page works. A newer code arriving
+// mid-way melts in over the one still melting; each, once clear, takes the older ones away.
+const MELT_MS = 900;
+let faceZ = 0;
+function meltIn(svg) {
+  let faces = ui.art.querySelector(':scope > .qr-faces');
+  if (!faces) { faces = document.createElement('div'); faces.className = 'qr-faces'; ui.art.prepend(faces); }
+  const face = document.createElement('div'), z = ++faceZ;
+  face.className = 'qr-face';
+  face.style.zIndex = String(z);
+  face.innerHTML = svg;
+  const clearOlder = () => { for (const f of faces.querySelectorAll(':scope > .qr-face')) if (Number(f.style.zIndex) < z) f.remove(); };
+  const first = !faces.firstElementChild;
+  faces.prepend(face);                                   // newest first, so "#art svg" is the code on screen
+  if (first || reducedMotion()) { clearOlder(); return; }
+  face.classList.add('is-in');
+  face.getBoundingClientRect();                          // the faint, blurred start is laid out first
+  face.classList.remove('is-in');
+  face.addEventListener('transitionend', (e) => { if (e.propertyName === 'opacity') clearOlder(); });
+  setTimeout(clearOlder, MELT_MS + 400);                 // a hidden tab may never end the transition
+  [...faces.children].slice(3).forEach((f) => f.remove());
+}
+function showCode(base) {
   const code = base;
   const sc = sceneOf(code, { frame: true });
   const svg = toSVG(sc, { px: 10, title: `QR code for ${code.text}` });
@@ -592,12 +629,11 @@ function showCode(base, { animate = true } = {}) {
   const before = onScreen;
   onScreen = sc;
   ui.art.style.setProperty('--qr-aspect', `${sc.W} / ${sc.H}`);
-  ui.art.querySelectorAll(':scope > svg, :scope > .qr-layer').forEach((n) => n.remove());
-  ui.art.insertAdjacentHTML('beforeend', svg);
+  ui.art.querySelectorAll(':scope > .qr-layer').forEach((n) => n.remove());
+  meltIn(svg);
   showPeek(svg);
   ui.art.insertAdjacentHTML('beforeend', overlayEl(code));
-  if (animate && !reducedMotion()) ripple(before, sc);
-  else stopRipple();
+  stopRipple();
   stopSolve();
   const what = { words: 'words', own: 'your logo', photo: 'a photo', blank: 'nothing yet' }[shownKind()] || 'a picture';
   ui.art.setAttribute('aria-label', `QR code for ${code.text}, drawn as ${what}`);
@@ -620,7 +656,20 @@ function variantWords(code, { searching = null } = {}) {
   return `Variant ${code.variant}, the best-looking of ${pool}${cur.fallback ? ' that passes every scan test' : ''}`;
 }
 
+// The best so far, as it improves. While a search runs, better codes can come faster than a melt: the
+// latest is shown, at most every 350 ms, so each melts in rather than piling up.
+let heldCode = null, codeShownAt = 0, codeTimer = 0;
 function onCode(m) {
+  heldCode = m;
+  clearTimeout(codeTimer);
+  codeTimer = setTimeout(showHeldCode, Math.max(0, 350 - (performance.now() - codeShownAt)));
+}
+function showHeldCode() {
+  clearTimeout(codeTimer);
+  const m = heldCode;
+  heldCode = null;
+  if (!m || !cur || m.id !== cur.id) return;
+  codeShownAt = performance.now();
   showCode(m.code);
   const searching = m.of > 1 ? { tried: m.tried, of: m.of } : null;
   ui.variantLine.textContent = variantWords(m.code, { searching });
@@ -630,16 +679,18 @@ function onProgress(m) {
   if (cur.code) ui.variantLine.textContent = variantWords(cur.code, { searching: m });
 }
 function onDone(m) {
+  showHeldCode();
   cur.ranked = m.ranked;
   if (m.deep) {
     // the search is done: its twelve best are the pool from now on (the worker keeps them), and the gallery
     state.pool = m.deep.top;
     state.deep = { searched: m.deep.searched, key: cur.deepKey };
     cur.gallery = new Map();
-    ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.remove());
+    staleGallery();
     for (const code of m.ranked) onVariant({ code });
     ui.galleryMeta.textContent = galleryWords();
   }
+  dropStale();
   verify({ allowFallback: state.variant === 'best' });
 }
 
@@ -657,11 +708,14 @@ async function verify({ allowFallback = false } = {}) {
   ui.scanRows.dataset.runs = String(Number(ui.scanRows.dataset.runs || 0) + 1);
   ui.art.dataset.scanning = '';
   const invert = inverted();
-  const run = (code, svg, W, H, live) => scanTest(svg, W, code.text, {
-    H, paper: lookNow().paper, stop, invert, thumbs: live,
+  // each run in the scan worker; the shown code's rows fill in as each condition is read
+  const run = (code, sc, live) => scanScene(sc, code.text, {
+    paper: lookNow().paper, stop, invert, thumbs: true,
     onEach: live ? (key, ok, text, thumb) => setRow(key, ok ? 'ok' : 'bad', ok ? 'Read' : 'Failed', thumb) : undefined,
   });
-  let res = await run(cur.code, cur.svg, cur.W, cur.H, true);
+  // a code already read off-screen shows what was seen, without reading it again
+  const showRows = (r) => { for (const c of CONDITIONS) { const x = r.results[c.key]; if (x) setRow(c.key, x.ok ? 'ok' : 'bad', x.ok ? 'Read' : 'Failed', x.thumb); } };
+  let res = await run(cur.code, cur.scene, true);
   if (!res) return;
   // the next best-looking variants in turn, until one passes all six; null if a newer request stopped it
   const others = async (res) => {
@@ -669,8 +723,7 @@ async function verify({ allowFallback = false } = {}) {
     for (const cand of cur.ranked) {
       if (cand.variant === cur.base.variant) continue;
       ui.variantLine.textContent = `Variant ${cur.code.variant} failed a scan test; trying variant ${cand.variant}`;
-      const sc = sceneOf(cand, { frame: true });
-      const r = await run(cand, toSVG(sc), sc.W, sc.H, false);
+      const r = await run(cand, sceneOf(cand, { frame: true }), false);
       if (!r) return null;
       if (r.passed > keep.res.passed) keep = { code: cand, res: r };
       if (r.passed === r.total) break;
@@ -678,7 +731,8 @@ async function verify({ allowFallback = false } = {}) {
     if (keep.code === cur.base) return res;
     cur.fallback = true;
     showCode(keep.code);
-    return run(cur.code, cur.svg, cur.W, cur.H, true);
+    showRows(keep.res);
+    return keep.res;
   };
   if (allowFallback && res.passed < res.total && cur.ranked) {
     res = await others(res);
@@ -687,9 +741,9 @@ async function verify({ allowFallback = false } = {}) {
     if (res.passed < res.total && cur.look && cur.look.safe && !cur.safe && !cur.tintsAnyway && !state.one && !inverted()) {
       cur.safe = true; cur.fallback = false;
       ui.variantLine.textContent = 'No variant read every way with pale tints; drawing them without';
-      showCode(cur.ranked[0] || cur.base, { animate: false });
+      showCode(cur.ranked[0] || cur.base);
       redrawThumbs();
-      res = await run(cur.code, cur.svg, cur.W, cur.H, true);
+      res = await run(cur.code, cur.scene, true);
       if (!res) return;
       if (res.passed < res.total) { res = await others(res); if (!res) return; }
     }
@@ -701,12 +755,36 @@ async function verify({ allowFallback = false } = {}) {
 function redrawThumbs() {
   for (const label of ui.gallery.querySelectorAll('.st-tile')) {
     const c = cur.gallery.get(Number(label.querySelector('input').value));
-    if (c) label.querySelector('.qr-thumb').innerHTML = draw(c, { border: 2, px: 2, draft: true });
+    if (c) label.querySelector('.qr-thumb').replaceChildren(thumbOf(c));
   }
   for (const [v, c] of cur.tileCodes || []) {
     const label = tileEls.get(v);
-    if (label) label.querySelector('.qr-thumb').innerHTML = draw(c, { border: 2, px: 3, draft: true });
+    if (label) label.querySelector('.qr-thumb').replaceChildren(thumbOf(c));
   }
+}
+// A variant's or a tile's picture: one pixel a module, in the colours on screen. Cheap at any size (a
+// thumbnail is too small to show a style anyway).
+const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function thumbOf(code) {
+  const n = code.size, b = 2, N = n + 2 * b, look = lookNow();
+  const c = document.createElement('canvas');
+  c.width = c.height = N;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(N, N), d = img.data;
+  const cache = new Map(), col = (h) => cache.get(h) || (cache.set(h, rgbOf(h)), cache.get(h));
+  const paper = col(look.paper);
+  for (let i = 0; i < N * N; i++) { d[4 * i] = paper[0]; d[4 * i + 1] = paper[1]; d[4 * i + 2] = paper[2]; d[4 * i + 3] = 255; }
+  for (let r = 0; r < n; r++) for (let q = 0; q < n; q++) {
+    const p = r * n + q, k = code.cls ? code.cls[p] : 0;
+    const finder = (r < 8 && q < 8) || (r < 8 && q >= n - 8) || (r >= n - 8 && q < 8);
+    const h = code.modules[p] ? (finder ? look.ink : (look.colors && look.colors[k]) || look.ink)
+      : (!finder && look.light && look.light[k]) || null;
+    if (!h) continue;
+    const [R, G, B] = col(h), o = 4 * ((r + b) * N + q + b);
+    d[o] = R; d[o + 1] = G; d[o + 2] = B;
+  }
+  ctx.putImageData(img, 0, 0);
+  c.style.imageRendering = N <= 70 ? 'pixelated' : 'auto';
+  return c;
 }
 
 function finish(res) {
@@ -823,16 +901,20 @@ ui.useGo.addEventListener('click', () => {
 // The code in a corner once the page is scrolled past the code (not before the page reaches it), so a
 // change made further down is seen as it is drawn; pressing it goes back to the code. It steps aside
 // from the control in focus.
-let artSeen = true, peekUrl = '';
+let artSeen = true, peekUrl = '', peekSvg = '', peekShown = '';
 function showPeek(svg) {
-  if (peekUrl) URL.revokeObjectURL(peekUrl);
-  peekUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  ui.peekArt.src = peekUrl;
+  peekSvg = svg;
   placePeek();
 }
 function placePeek() {
   ui.peek.hidden = artSeen || !cur || !cur.code;
   if (ui.peek.hidden) return;
+  if (peekShown !== peekSvg) {                             // its picture is made only when it shows
+    if (peekUrl) URL.revokeObjectURL(peekUrl);
+    peekUrl = URL.createObjectURL(new Blob([peekSvg], { type: 'image/svg+xml' }));
+    ui.peekArt.src = peekUrl;
+    peekShown = peekSvg;
+  }
   ui.peek.classList.remove('qr-peek--left');
   const f = document.activeElement;
   const covers = () => {
@@ -1094,7 +1176,24 @@ ui.video.addEventListener('click', async () => {
 
 const mockupSVG = new Map();                    // mockup -> its SVG as now drawn
 const mockupTag = () => (picKind() === 'words' || picKind() === 'markwords' ? ui.words.value.trim() : state.frame === 'band' ? ui.caption.value.trim() : '');
+// The mockups are drawn only when they are near the screen, and when the page is idle: four copies of a
+// large code are a lot of drawing, and nobody sees them while working further up.
+let mockupsDirty = false, mockupsNear = false, mockupsQueued = false;
 function showMockups() {
+  mockupsDirty = true;
+  if (mockupsNear) queueMockups();
+}
+function queueMockups() {
+  if (mockupsQueued) return;
+  mockupsQueued = true;
+  const run = () => { mockupsQueued = false; if (mockupsDirty && mockupsNear) { mockupsDirty = false; drawMockups(); } };
+  if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 1200 }); else setTimeout(run, 200);
+}
+new IntersectionObserver((entries) => {
+  mockupsNear = entries.some((e) => e.isIntersecting);
+  if (mockupsNear && mockupsDirty) queueMockups();
+}, { rootMargin: '600px 0px' }).observe(ui.mockups);
+function drawMockups() {
   if (!cur || !cur.code) return;
   const opened = readPayload(cur.code.text), f = opened.fields;
   const person = opened.kind === 'contact' ? { name: [f.first, f.last].filter(Boolean).join(' '), title: f.title } : null;
