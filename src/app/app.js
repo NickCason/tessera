@@ -51,6 +51,7 @@ const BORDER = SETTINGS.border;
 const FIRST_POOL = Array.from({ length: SETTINGS.variants }, (_, k) => k);
 // Keep looking: each search draws this many more variants, in order, so a link always finds the same ones.
 const DEEP = 300;
+const BACKGROUND_TO = 1000;           // the background search goes on to this many variants
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motion === 'off';
 const WORKER_URL = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
 const worker = new Worker(WORKER_URL);
@@ -374,13 +375,14 @@ function request({ deep = null } = {}) {
   // the twelve best of a search belong to the link and picture searched: anything else starts again
   const key = JSON.stringify([text, mode(), ecl(), state.density, spec, state.engine, needsImage() ? own.pending : 0]);
   if (state.deep && state.deep.key !== key) { state.deep = null; state.pool = FIRST_POOL; }
-  cur = { id, deepKey: key, text, kind: spec.kind, mode: mode(), ecl: ecl(), plan: null, code: null, look: MARK_LOOK, svg: '', scene: null, W: 0, H: 0, ranked: null, fallback: false, gallery: new Map(), busy: true };
+  const before = cur && cur.code ? cur.code.variant : null;
+  cur = { id, deepKey: key, text, kind: spec.kind, mode: mode(), ecl: ecl(), plan: null, code: null, look: MARK_LOOK, svg: '', scene: null, W: 0, H: 0, ranked: null, fallback: false, gallery: new Map(), busy: true,
+    shuffled: !!(deep && deep.more), before };
   if (needsImage() && standing) setBanner(...standing); else setBanner(null);
   if (needsImage() && !own.file) setBanner('info', 'Choose an image', 'Until then the code draws the mark.');
   syncToggles();
   setChip('info', 'Drawing', true);
   ui.meta.textContent = 'Drawing the picture into the code.';
-  resetRows('Waiting');
   worker.postMessage({ type: 'make', id, text, mode: cur.mode, ecl: cur.ecl, density: state.density, variant: state.variant, pool: state.pool, picture: spec, engine: state.engine, deep });
 }
 
@@ -389,6 +391,7 @@ function clearCode(meta) {
   stopSolve();
   onScreen = null;
   ui.art.querySelectorAll(':scope > .qr-faces, :scope > .qr-layer').forEach((n) => n.remove());
+  shownKey = 0;
   ui.art.setAttribute('aria-label', 'No code yet');
   ui.meta.textContent = meta;
   ui.variantLine.textContent = '—';
@@ -417,6 +420,8 @@ worker.onmessage = (e) => {
   else if (m.type === 'progress') onProgress(m);
   else if (m.type === 'code') onCode(m);
   else if (m.type === 'done') onDone(m);
+  else if (m.type === 'better') onBetter(m);
+  else if (m.type === 'searched') onSearched(m);
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -620,12 +625,17 @@ function meltIn(svg) {
   setTimeout(clearOlder, MELT_MS + 400);                 // a hidden tab may never end the transition
   [...faces.children].slice(3).forEach((f) => f.remove());
 }
+let shownKey = 0;                                         // the label on screen (a hash of its SVG)
 function showCode(base) {
   const code = base;
   const sc = sceneOf(code, { frame: true });
   const svg = toSVG(sc, { px: 10, title: `QR code for ${code.text}` });
   cur.base = base; cur.code = code; cur.svg = svg; cur.scene = sc; cur.W = sc.W; cur.H = sc.H;
-  if (labFor !== seedOf(svg)) resetLab();                        // a new label: ScanLab's results were another's
+  const key = seedOf(svg);
+  if (labFor !== key) resetLab();                                // a new label: ScanLab's results were another's
+  if (key === shownKey) { markGallery(); return; }               // the same label: nothing to draw, nothing moves
+  shownKey = key;
+  if (!lastScan || lastScan.key !== key) resetRows('Waiting');  // what was seen belonged to another label
   const before = onScreen;
   onScreen = sc;
   ui.art.style.setProperty('--qr-aspect', `${sc.W} / ${sc.H}`);
@@ -651,6 +661,8 @@ function showCode(base) {
 
 function variantWords(code, { searching = null } = {}) {
   const pool = state.deep ? `${state.deep.searched.toLocaleString('en-US')} variants` : state.pool === FIRST_POOL ? 'the first twelve' : 'twelve shuffled';
+  if (cur && cur.adopted && !searching) return `Variant ${code.variant}, found in the background: it looks more like the picture and passes every scan test`;
+  if (cur && cur.stayed && !searching) return `Variant ${code.variant}, still the best-looking of ${pool}`;
   if (searching) return `Variant ${code.variant}, the best so far: ${searching.tried.toLocaleString('en-US')} of ${searching.of.toLocaleString('en-US')} drawn`;
   if (state.variant !== 'best') return `Variant ${code.variant}, ${ui.variantNo.dataset.typed === String(state.variant) ? 'as asked' : 'chosen'}`;
   return `Variant ${code.variant}, the best-looking of ${pool}${cur.fallback ? ' that passes every scan test' : ''}`;
@@ -676,6 +688,10 @@ function showHeldCode() {
   setChip('info', searching ? 'Searching variants' : 'Drawing', true);
 }
 function onProgress(m) {
+  if (m.quiet) {                                                 // the background search, in the gallery's note
+    ui.galleryMeta.textContent = `Looking further in the background: ${m.tried.toLocaleString('en-US')} of ${m.of.toLocaleString('en-US')} variants drawn. One that looks more like the picture melts in once it passes every scan test.`;
+    return;
+  }
   if (cur.code) ui.variantLine.textContent = variantWords(cur.code, { searching: m });
 }
 function onDone(m) {
@@ -684,7 +700,7 @@ function onDone(m) {
   if (m.deep) {
     // the search is done: its twelve best are the pool from now on (the worker keeps them), and the gallery
     state.pool = m.deep.top;
-    state.deep = { searched: m.deep.searched, key: cur.deepKey };
+    state.deep = { searched: m.deep.searched, next: m.deep.next, key: cur.deepKey };
     cur.gallery = new Map();
     staleGallery();
     for (const code of m.ranked) onVariant({ code });
@@ -696,8 +712,67 @@ function onDone(m) {
 
 // The scan test on the code shown; in "best" mode a code that fails any condition gives way to the
 // next best-looking variant that passes all six (or, if none does, the one that passes most).
+// The background search: once a code is settled (best-looking mode), the worker goes on through the
+// variants, quietly, to BACKGROUND_TO. A better-looking one is read off-screen first and melts in only if
+// it passes all six; one that fails is passed over. Any change of the user's stops it.
+function startBackground() {
+  if (!cur || !cur.code || cur.background || state.variant !== 'best' || globalThis.TESSERA_NO_BACKGROUND) return;
+  const next = state.deep ? state.deep.next : SETTINGS.variants, seen = state.deep ? state.deep.searched : state.pool.length;
+  const to = globalThis.TESSERA_BACKGROUND_TO || BACKGROUND_TO;  // tests shorten it; pages never set it
+  if (next >= to) return;
+  cur.background = true;
+  worker.postMessage({ type: 'search', id: cur.id, text: cur.text, mode: cur.mode, ecl: cur.ecl, version: cur.code.version, pool: state.pool,
+    picture: pictureSpec(), engine: state.engine, deep: { from: next, to, seen, quiet: true } });
+}
+let betterNext = null, betterBusy = false;
+async function onBetter(m) {
+  betterNext = m;
+  if (betterBusy) return;
+  betterBusy = true;
+  while (betterNext) {
+    const b = betterNext;
+    betterNext = null;
+    if (!cur || b.id !== cur.id || !cur.code || cur.busy) break;
+    if (b.code.likeness <= cur.code.likeness) continue;          // not better than the code on screen
+    const id = cur.id;
+    const r = await scanScene(sceneOf(b.code, { frame: true }), b.code.text, { paper: lookNow().paper, invert: inverted(), thumbs: true, stop: () => !cur || cur.id !== id });
+    if (!r || !cur || cur.id !== id) break;
+    if (r.passed === r.total) {
+      cur.adopted = true;
+      cur.fallback = false;
+      showCode(b.code);                                          // it melts in
+      showRows(r);
+      finish(r);
+    }
+  }
+  betterBusy = false;
+}
+function onSearched(m) {
+  state.pool = m.deep.top;
+  state.deep = { searched: m.deep.searched, next: m.deep.next, key: cur.deepKey };
+  cur.ranked = m.ranked;
+  cur.gallery = new Map();
+  staleGallery();
+  for (const code of m.ranked) onVariant({ code });
+  dropStale();
+  ui.galleryMeta.textContent = galleryWords();
+  ui.variantLine.textContent = variantWords(cur.code);
+  keepRecipe();
+}
+
+// What the scan test last saw, and of which label: a label read already is never read again.
+let lastScan = null;
+// The six rows as a finished run saw them (with what each camera saw).
+function showRows(r) { for (const c of CONDITIONS) { const x = r.results[c.key]; if (x) setRow(c.key, x.ok ? 'ok' : 'bad', x.ok ? 'Read' : 'Failed', x.thumb); } }
 async function verify({ allowFallback = false } = {}) {
   if (!cur || !cur.code) return;
+  const known = lastScan && lastScan.key === seedOf(cur.svg) && lastScan.invert === inverted() ? lastScan.res : null;
+  if (known && (known.passed === known.total || !allowFallback || !cur.ranked)) {
+    cur.fallback = !!(cur.ranked && cur.ranked[0] && cur.ranked[0].variant !== cur.code.variant && state.variant === 'best');
+    showRows(known);
+    finish(known);
+    return;
+  }
   // a newer request, or a newer check of this one (a caption typed while it ran), stops this one
   const id = cur.id, check = (cur.check = (cur.check || 0) + 1);
   const stop = () => !cur || cur.id !== id || cur.check !== check;
@@ -713,9 +788,8 @@ async function verify({ allowFallback = false } = {}) {
     paper: lookNow().paper, stop, invert, thumbs: true,
     onEach: live ? (key, ok, text, thumb) => setRow(key, ok ? 'ok' : 'bad', ok ? 'Read' : 'Failed', thumb) : undefined,
   });
-  // a code already read off-screen shows what was seen, without reading it again
-  const showRows = (r) => { for (const c of CONDITIONS) { const x = r.results[c.key]; if (x) setRow(c.key, x.ok ? 'ok' : 'bad', x.ok ? 'Read' : 'Failed', x.thumb); } };
-  let res = await run(cur.code, cur.scene, true);
+  let res = known || await run(cur.code, cur.scene, true);
+  if (known) showRows(known);
   if (!res) return;
   // the next best-looking variants in turn, until one passes all six; null if a newer request stopped it
   const others = async (res) => {
@@ -789,6 +863,8 @@ function thumbOf(code) {
 
 function finish(res) {
   cur.scan = res;
+  lastScan = { key: seedOf(cur.svg), res, invert: inverted() };
+  if (cur.shuffled && cur.before === cur.code.variant) cur.stayed = true;
   const core = res.results.close.ok && res.results.print.ok;
   ui.variantLine.textContent = variantWords(cur.code);
   ui.scanMeta.textContent = `${res.passed} of ${res.total} read as the link. Six ways a phone's camera sees a code, each read by ZXing${inverted() ? ', which also tries it turned over' : ''}.`;
@@ -809,6 +885,8 @@ function finish(res) {
   keepRecipe();
   showMockups();
   syncLabelPrinter();
+  if (cur.stayed) toast('None of the twelve more looks more like the picture: the code stays.');
+  startBackground();
 }
 
 // A frame or a caption: the same code drawn again and read again (the worker is not asked).
@@ -951,14 +1029,15 @@ function syncToggles() {
   ui.solid.disabled = state.one;                                  // one colour has no tints
   ui.oneColour.setAttribute('aria-pressed', String(state.one));
 }
+// Shuffle: twelve more variants drawn at random, with the twelve best so far; the twelve best of all are
+// kept. The code on screen stays (not drawn or read again) unless a new one looks more like the picture.
 ui.shuffle.addEventListener('click', () => {
-  state.deep = null;
   const r = new Uint32Array(SETTINGS.variants);
   crypto.getRandomValues(r);
-  state.pool = Array.from(r, (x) => SETTINGS.variants + (x % (1000000 - SETTINGS.variants)));
+  const more = Array.from(r, (x) => BACKGROUND_TO + (x % (1000000 - BACKGROUND_TO)));  // past the background search's
   state.variant = 'best';
   ui.variantNo.value = '';
-  request();
+  request({ deep: { more, seen: state.deep ? state.deep.searched : state.pool.length, next: state.deep ? state.deep.next : SETTINGS.variants } });
 });
 ui.best.addEventListener('click', () => {
   state.deep = null;
@@ -969,11 +1048,11 @@ ui.best.addEventListener('click', () => {
 });
 // Keep looking: the next DEEP variants, after those already searched; the twelve best of all of them.
 ui.more.addEventListener('click', () => {
-  const from = state.deep ? state.deep.searched : 0;
+  const from = state.deep ? state.deep.next : SETTINGS.variants;
   if (!state.deep) state.pool = FIRST_POOL;
   state.variant = 'best';
   ui.variantNo.value = '';
-  request({ deep: { from, to: from + DEEP } });
+  request({ deep: { from, to: from + DEEP, seen: state.deep ? state.deep.searched : SETTINGS.variants } });
 });
 // The kit flips a toggle button's aria-pressed itself and says so with st:toggle.
 ui.overlay.addEventListener('st:toggle', (e) => { if (e.detail.pressed) ui.art.dataset.overlay = ''; else delete ui.art.dataset.overlay; });
@@ -1434,7 +1513,7 @@ function recipeOf() {
   if (kind === 'photo') p.set('pl', photoLook());
   p.set('d', state.density === 'auto' ? 'auto' : String(state.density));
   // the best of the first twelve says so; any other code (shuffled, chosen, a fall-back) by its number
-  p.set('v', state.variant === 'best' && state.pool === FIRST_POOL && !cur.fallback ? 'best' : String(cur.code.variant));
+  p.set('v', state.variant === 'best' && state.pool === FIRST_POOL && !cur.fallback && !cur.adopted ? 'best' : String(cur.code.variant));
   p.set('s', state.style);
   if (state.bg !== 'white') p.set('bg', state.bg);
   if (state.one) p.set('o', '1');

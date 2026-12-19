@@ -86,6 +86,8 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, acceptDownloads: true });
 const ORIGIN = 'http://localhost/';
 await ctx.route('**/*', serve(ORIGIN));
+// the steps below compare the shown code with Node's best of twelve: no background search to change it
+await ctx.addInitScript(() => { globalThis.TESSERA_NO_BACKGROUND = true; });
 const page = await ctx.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -261,6 +263,58 @@ await step('ScanLab: 120 damaged pictures, the same every run; the quality repor
   await rp.setContent(shot);
   await rp.screenshot({ path: shots + 'report.png', fullPage: true });
   await rp.close();
+});
+
+await step('Shuffle: twelve more that are no better leave the code as it is, not drawn or read again; a better one melts in and is read', async () => {
+  // Shuffle's random draws fixed by the test: from 1, none of the twelve beats the first twelve's best
+  // (variant 0); from 90000, variant 91006 does (worked out in Node from the same pixels)
+  const c2 = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await c2.route('**/*', serve(ORIGIN));
+  await c2.addInitScript(() => {
+    globalThis.TESSERA_NO_BACKGROUND = true;
+    window.__x0 = 1;
+    crypto.getRandomValues = (a) => { for (let i = 0; i < a.length; i++) a[i] = window.__x0 + i; return a; };
+  });
+  const p = await c2.newPage();
+  await p.goto(ORIGIN);
+  await until(p, () => true);
+  const v0 = await variantShown(p), runs0 = await p.getAttribute('#scanRows', 'data-runs');
+  const pool = Array.from({ length: 12 }, (_, k) => k);
+  const best = (ks) => ks.map((k) => [k, encodeVariant(LINK, 16, k, { mode: 'exact', picture: photoPicture(samplePixels, { look: 'poster', ink: '#000000' }) }).likeness])
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
+  assert.equal(v0, best(pool));
+  await p.click('#shuffle');
+  await until(p, () => /still the best-looking of 24 variants/.test(document.querySelector('#variantLine').textContent));
+  assert.equal(await variantShown(p), v0, 'the same code');
+  assert.equal(await p.getAttribute('#scanRows', 'data-runs'), runs0, 'not read again');
+  assert.equal(await p.$$eval('#art .qr-face', (f) => f.length), 1, 'not drawn again');
+  await p.evaluate(() => { window.__x0 = 90000; });
+  await p.click('#shuffle');
+  const more = Array.from({ length: 12 }, (_, i) => 1000 + (90000 + i));
+  const want = best([...pool, ...Array.from({ length: 12 }, (_, i) => 1000 + (1 + i)), ...more]);
+  await until(p, (w) => new RegExp(`^Variant ${w},`).test(document.querySelector('#variantLine').textContent) || /passes every scan test/.test(document.querySelector('#variantLine').textContent), want);
+  assert.notEqual(await p.getAttribute('#scanRows', 'data-runs'), runs0, 'the new code was read');
+  await c2.close();
+});
+
+await step('the background search goes on quietly to its limit; a better code that passes every test melts in', async () => {
+  const c3 = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await c3.route('**/*', serve(ORIGIN));
+  await c3.addInitScript(() => { globalThis.TESSERA_BACKGROUND_TO = 60; });
+  const p = await c3.newPage();
+  await p.goto(ORIGIN);
+  await until(p, () => true);
+  await p.waitForFunction(() => /^The twelve best-looking of 60 variants/.test(document.querySelector('#galleryMeta').textContent), null, { timeout: 120000 });
+  await until(p, () => true);
+  const shown = await variantShown(p), line = await p.textContent('#variantLine');
+  const pic = photoPicture(samplePixels, { look: 'poster', ink: '#000000' });
+  const likes = new Map(Array.from({ length: 60 }, (_, k) => [k, encodeVariant(LINK, 16, k, { mode: 'exact', picture: pic }).likeness]));
+  const firstBest = Math.max(...Array.from({ length: 12 }, (_, k) => likes.get(k)));
+  assert.ok(likes.get(shown) >= firstBest, `the code shown (variant ${shown}) looks at least as much like the picture as the first twelve's best`);
+  if (shown >= 12) assert.match(line, /found in the background/);
+  assert.equal(await p.textContent('#stateChip'), 'Scans, 6 of 6');
+  assert.equal(await p.$$eval('#gallery .st-tile', (t) => t.length), 12);
+  await c3.close();
 });
 
 await step('the single offline file draws the sample photo and scans 6 of 6, with no network', async () => {

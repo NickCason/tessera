@@ -5,8 +5,9 @@
 //   code     the code to show: the best-looking of the pool, or the variant asked for;
 //   done     with the pool ranked by likeness, so the page can fall back to the next best if the best
 //            fails a scan test.
-// Keep looking (deep): the variants from..to as well as the pool (the twelve best so far), with progress
-// as it goes; done then carries the twelve best of all of them, for the gallery and the next search.
+// Keep looking and Shuffle (deep): more variants as well as the pool (the twelve best so far), with
+// progress as it goes; done then carries the twelve best of all of them, for the gallery and the next
+// search. The background search ('search') does the same quietly, for the request on screen.
 // A newer request stops an older one between codes. Results are kept for the last few pictures, so a
 // shuffle, a change of style or of density does not compute everything again.
 import { encodeVariant, traceVariant, autoVersion, tileVersions, MARK, MARK_LOOK, ENGINE, SETTINGS } from '../core/code.js';
@@ -106,6 +107,16 @@ self.onmessage = async (e) => {
     } catch (err) { post({ type: 'traced', id: m.id, error: String((err && err.message) || err) }); }
     return;
   }
+  if (m.type === 'search') {
+    // the background search for the request on screen (same id): no plan, no tiles, nothing sent twice
+    if (latest !== m.id) return;
+    const ecl = m.ecl === 'M' ? 'M' : 'L';
+    const P = pictureFor(m.picture, m.engine || ENGINE);
+    if (!P) return;
+    const opts = { mode: m.mode, picture: P.pic, ecl };
+    await deep(m, m.version, opts, memo(`${m.text}\u0000${m.mode}\u0000${ecl}\u0000${P.key}`));
+    return;
+  }
   if (m.type !== 'make') return;
   const { id, text, mode, density, variant, pool } = m;
   const ecl = m.ecl === 'M' ? 'M' : 'L';
@@ -145,11 +156,20 @@ self.onmessage = async (e) => {
   }
 };
 
-// Keep looking: the pool (the twelve best so far, from the cache) and then every variant from..to-1 not
-// in it, the best so far shown as it improves and the count as it goes. Codes outside the twelve best
-// are dropped as soon as they fall out, so a long search holds twelve codes, not hundreds.
+// A search past the pool: the pool (the twelve best so far, from the cache) and then more variants, the
+// twelve best of all kept (a code outside them is dropped at once, so a long search holds twelve codes).
+//   deep.from..deep.to   the next variants in order (Keep looking, and the background search)
+//   deep.more            a list of variant numbers (Shuffle: twelve drawn at random)
+//   deep.seen            how many variants were tried before this search, for the counts
+//   deep.quiet           the background search: the pool is not sent again, a better code comes as
+//                        'better' (the page reads it before showing it) and the end as 'searched'
+// A newer request stops a search between codes.
 async function deep(m, ver, opts, encode) {
-  const { id, text, pool } = m, { from, to } = m.deep, inPool = new Set(pool), top = [];
+  const { id, text, pool } = m, d = m.deep, inPool = new Set(pool), top = [];
+  const list = d.more ? d.more.filter((k) => !inPool.has(k)) : null;
+  const order = list || [];
+  if (!list) for (let k = d.from; k < d.to; k++) if (!inPool.has(k)) order.push(k);
+  const seen = d.seen ?? pool.length, of = seen + order.length;
   const keep = (c) => {
     let i = top.findIndex((t) => better(c, t));
     if (i < 0) i = top.length;
@@ -157,20 +177,21 @@ async function deep(m, ver, opts, encode) {
     top.splice(i, 0, c);
     if (top.length > SETTINGS.variants) top.pop();
   };
-  for (const k of pool) { const c = encode(text, ver, k, opts); keep(c); post({ type: 'variant', id, code: summary(c) }); }
+  for (const k of pool) { const c = encode(text, ver, k, opts); keep(c); if (!d.quiet) post({ type: 'variant', id, code: summary(c) }); }
   let shown = top[0];
-  post({ type: 'code', id, code: summary(shown), tried: Math.max(from, pool.length), of: to });
-  for (let k = from; k < to; k++) {
-    if (inPool.has(k)) continue;
-    const c = encodeVariant(text, ver, k, opts);
+  if (!d.quiet) post({ type: 'code', id, code: summary(shown), tried: seen, of });
+  for (let n = 0; n < order.length; n++) {
+    const c = encodeVariant(text, ver, order[n], opts);
     keep(c);
-    if (top[0] !== shown) { shown = top[0]; post({ type: 'code', id, code: summary(shown), tried: k + 1, of: to }); }
-    else if ((k + 1) % 10 === 0) post({ type: 'progress', id, tried: k + 1, of: to });
+    const tried = seen + n + 1;
+    if (top[0] !== shown) { shown = top[0]; post({ type: d.quiet ? 'better' : 'code', id, code: summary(shown), tried, of }); }
+    else if (tried % 10 === 0) post({ type: 'progress', id, tried, of, quiet: !!d.quiet });
     await tick();
     if (latest !== id) return;
   }
   for (const c of top) encode.put(ver, c);
-  post({ type: 'done', id, ranked: top.map(summary), deep: { top: top.map((c) => c.variant), searched: to } });
+  post({ type: d.quiet ? 'searched' : 'done', id, ranked: top.map(summary),
+    deep: { top: top.map((c) => c.variant), searched: of, next: list ? (d.next ?? SETTINGS.variants) : d.to } });
 }
 
 // Batch: one row's twelve variants at the automatic density, best-looking first (ties to the lower
