@@ -78,8 +78,8 @@ let single = readFileSync(dist + 'index.html', 'utf8');
 single = swap(single, '<link rel="icon" href="favicon.svg" type="image/svg+xml">',
   `<link rel="icon" href="data:image/svg+xml;base64,${b64(at('src/ui/favicon.svg'))}" type="image/svg+xml">`);
 single = swap(single, '<link rel="stylesheet" href="press.css">', () => `<style>${css}</style>`);
-// the hosted page's preloads have nothing to fetch in the single file (all of it is inside)
-single = swap(single, '<link rel="preload" href="zxing_reader.wasm" as="fetch" type="application/wasm" crossorigin>\n', '');
+// the hosted page's font preload has nothing to fetch in the single file (the font is inside). The reader is
+// not preloaded at all: on a slow link it took the bandwidth app.js needs first, and the code came 2 s later.
 single = swap(single, '<link rel="preload" href="fonts/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>\n', '');
 single = swap(single, 'href="LICENSES.txt"', () => `href="data:text/plain;charset=utf-8,${encodeURIComponent(licences)}" download="LICENSES.txt"`);
 single = swap(single, '<script type="module" src="app.js"></script>',

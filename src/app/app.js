@@ -903,7 +903,7 @@ async function onBetter(m) {
     const sc = await sceneFor(b.code, { frame: true });
     if (!same()) break;
     const r = await scanScene(sc, b.code.text, { paper: lookNow().paper, invert: inverted(), thumbs: true, stop: () => !same() });
-    if (!r || !same()) break;
+    if (!r || r.error || !same()) break;
     if (r.passed === r.total) {
       // downloaded, copied, scanned or put through ScanLab: that code stays, and the better one waits to be asked for
       if (cur.engaged) { offerBetter(b.code, r); continue; }
@@ -985,6 +985,7 @@ async function verify({ allowFallback = false } = {}) {
   let res = known || await run(cur.code, cur.scene, true);
   if (known) showRows(known);
   if (!res) return;
+  if (res.error) { scanFailed(res); return; }
   // the next best-looking variants in turn, until one passes all six; null if a newer request stopped it
   const others = async (res) => {
     let keep = { code: cur.base, res };
@@ -1059,7 +1060,19 @@ function thumbOf(code) {
   return c;
 }
 
+// The scan test could not run at all (its reader would not start): said plainly, the code still yours to use.
+function scanFailed(res) {
+  delete ui.art.dataset.scanning;
+  cur.busy = false;
+  setChip('warn', 'Not scan-tested');
+  if (res.error) console.warn('Tessera: the scan test could not run:', res.error);
+  setBanner('warn', 'The scan test could not run', 'Its reader did not start in this browser. The code itself is complete: reload the page to test it, or check it with a phone.');
+  setControls(true);
+  setDownloads(true);
+  keepRecipe();
+}
 function finish(res) {
+  if (!res.results.close || !res.results.print) { scanFailed(res); return; }
   cur.scan = res;
   lastScan = { key: seedOf(cur.svg), res, invert: inverted() };
   if (cur.shuffled && cur.before === cur.code.variant) cur.stayed = true;
