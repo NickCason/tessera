@@ -361,6 +361,10 @@ fieldset > legend { margin-bottom: 8px; }
 .st-dialog { border: 0; padding: 0; background: var(--paper); width: min(92vw, 560px); }
 .st-dialog::backdrop { background: rgba(10, 12, 14, 0.6); }
 .st-dialog__inner { padding: 20px; display: grid; gap: 14px; }
+/* the scan tests a code missed, each with a miss's square mark */
+.ts-missed { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14.5px; }
+.ts-missed li { display: grid; grid-template-columns: 10px 1fr; gap: 10px; align-items: baseline; }
+.ts-missed li::before { content: ""; width: 10px; height: 10px; background: var(--magenta); }
 .qr-cam-view { position: relative; background: #111418; aspect-ratio: 4 / 3; }
 .qr-cam-view video, .qr-cam-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .st-toast { position: fixed; left: 16px; bottom: 16px; z-index: 60; max-width: min(480px, calc(100vw - 32px)); background: var(--key); color: var(--paper);

@@ -593,6 +593,15 @@
     <div class="st-row"><button class="st-btn" id="camClose">Close</button></div>
   </div>
 </dialog>
+<dialog class="st-dialog" id="saveDialog" aria-labelledby="saveTitle" aria-describedby="saveWhat">
+  <div class="st-dialog__inner">
+    <h2 class="st-h2" id="saveTitle">This code missed a scan test</h2>
+    <p id="saveWhat"></p>
+    <ul class="ts-missed" id="saveList"></ul>
+    <p class="st-sub" id="saveHint">Phones may still read it in good conditions. The note above the code says what to try for one that reads every way.</p>
+    <div class="st-row"><button class="st-btn st-btn--primary" id="saveBack">Go back</button><button class="st-btn" id="saveGo">Save it anyway</button></div>
+  </div>
+</dialog>
 <button type="button" class="qr-peek" id="peek" hidden aria-label="Back to the code"><img id="peekArt" alt=""></button>
 <script type="module" src="app.js"></script>
 </body>

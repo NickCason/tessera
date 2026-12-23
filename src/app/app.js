@@ -3,10 +3,9 @@
 // Densities and variants are tiles, each drawn and read back as it appears.
 import { icon, mount, toast, uploadFiles, countTo, openDialog, closeDialog, busy } from '../ui/kit.js';
 import SAMPLE_PHOTO from './sample-photo.js';
-import { scene, toSVG } from '../core/render.js';
-import { framed, oneColour, surround } from '../core/frame.js';
-import { toPDF } from '../core/pdf.js';
-import { outlines, toDXF } from '../core/outline.js';
+import { toSVG } from '../core/render.js';
+import { oneColour } from '../core/frame.js';
+import { MAKE, drawLabel } from './files.js';
 import { prepare, drawRipple, videoType, recordReveal } from './ripple.js';
 import { initBatch } from './batch.js';
 import { checkLink } from '../core/linkcheck.js';
@@ -121,12 +120,7 @@ function sceneSpec(code, { border = BORDER, draft = false, frame = false } = {})
   const key = JSON.stringify([state.style, solid, draft, border, frame ? [state.frame, band ? ui.caption.value : '', ground] : 0, look]);
   return { key, look, opts: { border, style: state.style, solid, draft }, frame: frame ? { band, caption: ui.caption.value, ground: ground ? GROUND : null } : null };
 }
-function sceneFromSpec(code, spec) {
-  const sc = scene(code, code.cls, spec.look, spec.opts);
-  if (!spec.frame) return sc;
-  const label = spec.frame.band ? framed(sc, { caption: spec.frame.caption }) : sc;
-  return spec.frame.ground ? surround(label, { colour: GROUND }) : label;
-}
+const sceneFromSpec = (code, spec) => drawLabel({ code, look: spec.look, opts: spec.opts, frame: spec.frame });
 function sceneOf(code, opts = {}) {
   const spec = sceneSpec(code, opts), memo = memoOf(code), had = memo.get(spec.key);
   if (had && !(had instanceof Promise)) return had;
@@ -139,14 +133,21 @@ function sceneOf(code, opts = {}) {
 const OFF_PAGE = new Set(['molten']);
 const sceneWorker = new Worker(URL.createObjectURL(new Blob([SCENE_SOURCE], { type: 'text/javascript' })));
 const sceneWaits = new Map();
-let sceneSeq = 0;
+let sceneSeq = 0, drawerDown = false;
 sceneWorker.onmessage = (e) => { const w = sceneWaits.get(e.data.id); if (w) { sceneWaits.delete(e.data.id); w(e.data); } };
-// a scene from the worker (null if it failed there)
-const offPage = (code, look, opts, frame) => new Promise((res) => {
+// a worker that cannot run at all answers nobody: whoever waits is told, and the page draws for itself
+sceneWorker.onerror = () => { drawerDown = true; for (const w of sceneWaits.values()) w({ error: 'the drawing worker stopped' }); sceneWaits.clear(); };
+const askDrawer = (type, m) => (drawerDown ? Promise.resolve({ error: 'no drawing worker' }) : new Promise((res) => {
   const id = ++sceneSeq;
-  sceneWaits.set(id, (m) => res(m.scene || null));
-  sceneWorker.postMessage({ id, code: { size: code.size, modules: code.modules, dark: code.dark, cls: code.cls }, look, opts, frame });
-});
+  sceneWaits.set(id, res);
+  sceneWorker.postMessage({ ...m, type, id });
+}));
+// a label as the worker takes it (files.js): only what is drawn of the code
+const labelOfCode = (code, { look, opts, frame }) => ({ code: { size: code.size, modules: code.modules, dark: code.dark, cls: code.cls }, look, opts, frame });
+// a scene from the worker (null if it failed there)
+const offPage = async (code, look, opts, frame) => (await askDrawer('scene', labelOfCode(code, { look, opts, frame }))).scene || null;
+// a file made in the worker, or here if it cannot: the same bytes either way (files.js)
+async function makeFile(type, m) { const r = await askDrawer(type, m); return r.error ? MAKE[type](m) : r; }
 function sceneFor(code, opts = {}) {
   if (!OFF_PAGE.has(state.style)) return Promise.resolve(sceneOf(code, opts));
   const spec = sceneSpec(code, opts), memo = memoOf(code), had = memo.get(spec.key);
@@ -211,7 +212,9 @@ function fieldError(input, msg) {
   input.setAttribute('aria-describedby', [...ids].join(' '));
 }
 const canCopy = () => !!(navigator.clipboard && window.ClipboardItem && window.isSecureContext);
+let downloadsOn = false;
 function setDownloads(on) {
+  downloadsOn = on;
   ui.png.disabled = ui.svg.disabled = ui.pdf.disabled = ui.dxf.disabled = ui.copyRecipe.disabled = ui.labelPng.disabled = ui.zpl.disabled = !on;
   ui.copy.disabled = !on || !canCopy();
   ui.video.disabled = !on || !videoType();
@@ -777,6 +780,7 @@ function showCode(base) {
   const sc = sceneOf(code, { frame: true });
   const svg = toSVG(sc, { px: 10, title: `QR code for ${code.text}` });
   cur.base = base; cur.code = code; cur.svg = svg; cur.scene = sc; cur.W = sc.W; cur.H = sc.H;
+  cur.label = labelOfCode(code, sceneSpec(code, { frame: true }));   // for the files made in the worker
   const key = seedOf(svg);
   if (labFor !== key) resetLab();                                // a new label: ScanLab's results were another's
   if (key === shownKey) { markGallery(); return; }               // the same label: nothing to draw, nothing moves
@@ -787,7 +791,7 @@ function showCode(base) {
   ui.art.style.setProperty('--qr-aspect', `${sc.W} / ${sc.H}`);
   ui.art.querySelectorAll(':scope > .qr-layer').forEach((n) => n.remove());
   meltIn(svg);
-  showPeek(svg);
+  placePeek();
   ui.art.insertAdjacentHTML('beforeend', overlayEl(code));
   stopRipple();
   stopSolve();
@@ -1064,6 +1068,7 @@ function thumbOf(code) {
 function scanFailed(res) {
   delete ui.art.dataset.scanning;
   cur.busy = false;
+  cur.scan = null;
   setChip('warn', 'Not scan-tested');
   if (res.error) console.warn('Tessera: the scan test could not run:', res.error);
   setBanner('warn', 'The scan test could not run', 'Its reader did not start in this browser. The code itself is complete: reload the page to test it, or check it with a phone.');
@@ -1208,20 +1213,22 @@ ui.useGo.addEventListener('click', () => {
 // The code in a corner once the page is scrolled past the code (not before the page reaches it), so a
 // change made further down is seen as it is drawn; pressing it goes back to the code. It steps aside
 // from the control in focus.
-let artSeen = true, peekUrl = '', peekSvg = '', peekShown = '';
-function showPeek(svg) {
-  peekSvg = svg;
-  placePeek();
+let artSeen = true;
+// The label on screen as one picture the browser draws once, made when something first asks for it: the
+// corner copy and the mockups' previews share it (each used to carry every shape of the code itself).
+let labelPic = { svg: '', url: '' };
+function labelUrl() {
+  if (labelPic.svg !== cur.svg) {
+    if (labelPic.url) URL.revokeObjectURL(labelPic.url);
+    labelPic = { svg: cur.svg, url: URL.createObjectURL(new Blob([cur.svg], { type: 'image/svg+xml' })) };
+  }
+  return labelPic.url;
 }
 function placePeek() {
   ui.peek.hidden = artSeen || !cur || !cur.code;
   if (ui.peek.hidden) return;
-  if (peekShown !== peekSvg) {                             // its picture is made only when it shows
-    if (peekUrl) URL.revokeObjectURL(peekUrl);
-    peekUrl = URL.createObjectURL(new Blob([peekSvg], { type: 'image/svg+xml' }));
-    ui.peekArt.src = peekUrl;
-    peekShown = peekSvg;
-  }
+  const pic = labelUrl();                                  // made only when it shows
+  if (ui.peekArt.src !== pic) ui.peekArt.src = pic;
   ui.peek.classList.remove('qr-peek--left');
   const f = document.activeElement;
   const covers = () => {
@@ -1428,20 +1435,41 @@ async function pngBlob() {
   return new Promise((res) => canvas.toBlob(res, 'image/png'));
 }
 const stem = () => fileStem(cur.code.text);
-ui.svg.addEventListener('click', () => {
+// Every way of saving a code comes through here. One that read every way is saved at once; one that missed a
+// scan test (or was not tested) is saved after a yes, asked once for each label. The run follows the press of
+// the button straight away, so copying to the clipboard is still the user's own doing.
+let saveAnyway = 0, saveRun = null;               // the label a yes was given for; what waits for one
+function saving(run) {
   if (!cur || !cur.code) return;
+  const failed = cur.scan ? CONDITIONS.filter((c) => !(cur.scan.results[c.key] && cur.scan.results[c.key].ok)) : null;
+  if ((failed && !failed.length) || saveAnyway === shownKey) { run(); return; }
+  cur.engaged = true;                             // the code asked about is the code saved: no better one comes in meanwhile
+  $('saveTitle').textContent = failed ? `This code missed ${failed.length} of its ${CONDITIONS.length} scan tests` : 'This code was not scan-tested';
+  $('saveWhat').textContent = failed ? (failed.length === 1 ? 'The test it missed:' : 'The tests it missed:') : 'The test could not run in this browser. Check the code with a phone before you print it.';
+  $('saveList').hidden = !failed;
+  $('saveList').textContent = '';
+  for (const c of failed || []) { const li = document.createElement('li'); li.textContent = `${c.name}: ${c.how}`; $('saveList').append(li); }
+  $('saveHint').hidden = !failed;
+  const key = shownKey;
+  saveRun = () => { saveAnyway = key; run(); };
+  openDialog('#saveDialog');
+}
+$('saveBack').addEventListener('click', () => closeDialog('#saveDialog'));
+$('saveGo').addEventListener('click', () => { const run = saveRun; saveRun = null; closeDialog('#saveDialog'); if (run) run(); });
+$('saveDialog').addEventListener('close', () => { saveRun = null; });
+
+ui.svg.addEventListener('click', () => saving(() => {
   remember();
   download(new Blob([cur.svg], { type: 'image/svg+xml' }), `${stem()}.svg`);
   toast('SVG downloaded. It scales to any size.');
-});
-ui.png.addEventListener('click', async () => {
-  if (!cur || !cur.code) return;
+}));
+ui.png.addEventListener('click', () => saving(async () => {
   remember();
-  download(await pngBlob(), `${stem()}.png`);
+  const name = `${stem()}.png`;
+  download(await pngBlob(), name);
   toast('PNG downloaded, about 2,000 px square.');
-});
-ui.copy.addEventListener('click', async () => {
-  if (!cur || !cur.code) return;
+}));
+ui.copy.addEventListener('click', () => saving(async () => {
   remember();
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob() })]);
@@ -1449,29 +1477,31 @@ ui.copy.addEventListener('click', async () => {
   } catch {
     toast('This browser did not allow copying. Download the PNG instead.');
   }
-});
+}));
 if (!canCopy()) ui.copy.hidden = true;
-// a heavy file's button: marked busy, and the mark painted before the work begins
-const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-ui.pdf.addEventListener('click', () => {
-  if (!cur || !cur.code) return;
-  remember();
-  busy(ui.pdf, async () => {
-    await painted();
-    const w = printMm();
-    download(new Blob([toPDF(cur.scene, { widthMm: w, title: `QR code for ${cur.code.text}` })], { type: 'application/pdf' }), `${stem()}-${mm(w)}mm.pdf`);
-    toast(`PDF downloaded: the label at ${mm(w)} mm wide. Print it at actual size.`);
+// The PDF and the DXF, made in the drawing worker from the label on screen; the page stays free, the button is
+// busy until its file comes. Everything about the file is taken at the press: a change made while it is being
+// made is another code's.
+async function fileButton(button, type, make, done) {
+  await busy(button, async () => {
+    const { m, name } = make();
+    const { bytes } = await makeFile(type, m);
+    download(new Blob([bytes], { type: { pdf: 'application/pdf', dxf: 'application/dxf' }[type] }), name);
+    toast(done);
   });
-});
-ui.dxf.addEventListener('click', () => busy(ui.dxf, async () => {
-  if (!cur || !cur.code) return;
-  await painted();
+  button.disabled = !downloadsOn;                 // a newer code still being tested keeps it shut
+}
+ui.pdf.addEventListener('click', () => saving(() => {
   remember();
   const w = printMm();
-  const cut = cur.scene.inner || cur.scene, cutMm = (w * cut.W) / cur.W;
-  const kerf = Math.max(0, Math.min(2, Number(String(ui.kerf.value).replace(',', '.')) || 0));
-  download(new Blob([toDXF(outlines(cut, { shrink: kerf / 2 / (cutMm / cut.W) }), { W: cut.W, H: cut.H, widthMm: cutMm })], { type: 'application/dxf' }), `${stem()}-${mm(w)}mm${kerf ? `-kerf${Math.round(kerf * 100) / 100}` : ''}.dxf`);
-  toast(`DXF downloaded: closed outlines in millimetres, ${mm(w)} mm wide.`);
+  fileButton(ui.pdf, 'pdf', () => ({ m: { ...cur.label, widthMm: w, title: `QR code for ${cur.code.text}` }, name: `${stem()}-${mm(w)}mm.pdf` }),
+    `PDF downloaded: the label at ${mm(w)} mm wide. Print it at actual size.`);
+}));
+ui.dxf.addEventListener('click', () => saving(() => {
+  remember();
+  const w = printMm(), kerf = Math.max(0, Math.min(2, Number(String(ui.kerf.value).replace(',', '.')) || 0));
+  fileButton(ui.dxf, 'dxf', () => ({ m: { ...cur.label, widthMm: w, kerf }, name: `${stem()}-${mm(w)}mm${kerf ? `-kerf${Math.round(kerf * 100) / 100}` : ''}.dxf` }),
+    `DXF downloaded: closed outlines in millimetres, ${mm(w)} mm wide.`);
 }));
 // Label printers: the label size and resolution give whole dots a module; the hint says what comes out.
 // The label is the code without a Midnight surround (one ink, as the DXF).
@@ -1493,38 +1523,35 @@ ui.kerf.addEventListener('input', () => fieldError(ui.kerf, kerfOk() ? null : 'T
 ui.lpDpi.addEventListener('change', syncLabelPrinter);
 const lpFiles = () => labelFiles(lpCut(), lpSize(), Number(ui.lpDpi.value));
 const lpName = () => `${stem()}-${lpSize().file}-${ui.lpDpi.value}dpi`;
-ui.labelPng.addEventListener('click', () => {
-  if (!cur || !cur.code) return;
+ui.labelPng.addEventListener('click', () => saving(() => {
   const r = lpFiles();
   if (!r.png) return;
   remember();
   download(new Blob([r.png], { type: 'image/png' }), `${lpName()}.png`);
   toast(`One-bit PNG downloaded: ${r.fit.Wd} × ${r.fit.Hd} dots at ${ui.lpDpi.value} dots an inch.`);
-});
-ui.zpl.addEventListener('click', () => {
-  if (!cur || !cur.code) return;
+}));
+ui.zpl.addEventListener('click', () => saving(() => {
   const r = lpFiles();
   if (!r.zpl) return;
   remember();
   download(new Blob([r.zpl], { type: 'text/plain' }), `${lpName()}.zpl`);
   toast('ZPL downloaded. Send it to the printer as it is (Zebra Setup Utilities, or copy it to the printer\'s share).');
-});
+}));
 if (!videoType()) ui.video.hidden = true;
-ui.video.addEventListener('click', async () => {
-  if (!cur || !cur.code) return;
+ui.video.addEventListener('click', () => saving(async () => {
   remember();
   const sc = cur.scene, name = stem();
   await busy(ui.video, async () => {
     const v = await recordReveal(sc);
     download(v.blob, `${name}-reveal.${v.ext}`);
     toast(`Video downloaded: ${v.width} × ${v.height}, ${v.seconds.toFixed(1)} seconds, ${v.ext.toUpperCase()}.`);
-  }, { label: 'Recording', timeout: 30000 });
-});
+  });
+  ui.video.disabled = !downloadsOn || !videoType();
+}));
 
 // ---------------------------------------------------------------------------------------------
 // Mockups: the code where it will live, drawn again whenever the code settles.
 
-const mockupSVG = new Map();                    // mockup -> its SVG as now drawn
 const mockupTag = () => (picKind() === 'words' || picKind() === 'markwords' ? ui.words.value.trim() : state.frame === 'band' ? ui.caption.value.trim() : '');
 // The mockups are drawn only when they are near the screen, and when the page is idle: four copies of a
 // large code are a lot of drawing, and nobody sees them while working further up.
@@ -1543,12 +1570,16 @@ new IntersectionObserver((entries) => {
   mockupsNear = entries.some((e) => e.isIntersecting);
   if (mockupsNear && mockupsDirty) queueMockups();
 }, { rootMargin: '600px 0px' }).observe(ui.mockups);
-function drawMockups() {
-  if (!cur || !cur.code) return;
+// What a mockup is made of; the code itself goes in as every shape of it (a download) or as one picture (a preview).
+function mockupArgs(codeSVG) {
   const opened = readPayload(cur.code.text), f = opened.fields;
   const person = opened.kind === 'contact' ? { name: [f.first, f.last].filter(Boolean).join(' '), title: f.title } : null;
   const line = opened.kind === 'wifi' ? `Wi-Fi: ${f.ssid}` : opened.kind === 'link' ? '' : payloadName(cur.code.text);
-  const args = { codeSVG: cur.svg, W: cur.W, H: cur.H, tag: mockupTag(), link: cur.code.text, line, person };
+  return { codeSVG, W: cur.W, H: cur.H, tag: mockupTag(), link: cur.code.text, line, person };
+}
+function drawMockups() {
+  if (!cur || !cur.code) return;
+  const args = mockupArgs(`<svg viewBox="0 0 ${cur.W} ${cur.H}"><image href="${labelUrl()}" width="${cur.W}" height="${cur.H}"/></svg>`);
   const make = !ui.mockups.children.length;
   for (const m of MOCKUPS) {
     const svg = mockup(m.key, args);
@@ -1562,18 +1593,16 @@ function drawMockups() {
       fig.querySelector('strong').textContent = m.name;
       fig.querySelector('.st-sub').textContent = m.note;
       fig.querySelector('button').setAttribute('aria-label', `Download the ${m.name.toLowerCase()} as a PNG`);
-      fig.querySelector('button').addEventListener('click', async () => {
-        if (!cur || !cur.code) return;
+      fig.querySelector('button').addEventListener('click', () => saving(async () => {
         remember();
-        const file = mockupSVG.get(m.key);
+        const file = mockup(m.key, mockupArgs(cur.svg)), name = `${stem()}-${m.key}.png`;
         const [, , vw, vh] = file.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number);
         const canvas = await rasterize(file, Math.round(vw * 16), Math.round(vh * 16));
-        download(await new Promise((r) => canvas.toBlob(r, 'image/png')), `${stem()}-${m.key}.png`);
+        download(await new Promise((r) => canvas.toBlob(r, 'image/png')), name);
         toast(`${m.name} downloaded.`);
-      });
+      }));
       ui.mockups.append(fig);
     }
-    mockupSVG.set(m.key, svg);
     const art = fig.querySelector('.qr-mockup__art');
     art.innerHTML = svg;
     art.setAttribute('aria-label', `${m.name}: the code for ${cur.code.text}`);
@@ -2013,9 +2042,9 @@ initBatch({
   buildScene: async (code, look, opts, frame) => {
     const sc = OFF_PAGE.has(opts.style) ? await offPage(code, look, opts, frame) : null;
     if (sc) return sc;
-    const inner = scene(code, code.cls, look, opts), label = frame && frame.band ? framed(inner, { caption: frame.caption }) : inner;
-    return frame && frame.ground ? surround(label, { colour: frame.ground }) : label;
+    return drawLabel({ code, look, opts, frame });
   },
+  labelOfCode, makeFile,
   download, toast,
 });
 

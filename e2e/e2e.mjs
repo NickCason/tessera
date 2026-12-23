@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { encodeVariant, codeId, SETTINGS } from '../src/core/code.js';
 import { heroSVG } from '../src/core/render.js';
 import { photoPicture } from '../src/core/photo.js';
+import { MAKE } from '../src/app/files.js';
 import { unzipSync } from 'fflate';
 import { readBarcodes, prepareZXingModule } from 'zxing-wasm/reader';
 
@@ -51,8 +52,13 @@ const until = (page, test = () => true, arg = null, ms = 60000, chip = /^Scans, 
 const DRAWN = (w) => (document.querySelector('#art').getAttribute('aria-label') || '').endsWith('drawn as ' + w);
 const pick = (page, name, value) => page.click(`label:has(input[name="${name}"][value="${value}"])`);
 const variantShown = async (page) => Number((await page.textContent('#variantLine')).match(/^Variant (\d+)/)[1]);
-async function svgDownload(page) {
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlSvg')]);
+// asks: the code missed a scan test, so the page must ask first, and is told to save it anyway.
+async function svgDownload(page, { asks = false } = {}) {
+  const [dl] = await Promise.all([page.waitForEvent('download'), (async () => {
+    await page.click('#dlSvg');
+    assert.equal(await page.evaluate(() => document.querySelector('#saveDialog').open), asks, asks ? 'asks before saving' : 'saves without asking');
+    if (asks) await page.click('#saveGo');
+  })()]);
   return readFileSync(await dl.path(), 'utf8');
 }
 // The page's own way of reading a photo: cut to its middle square, drawn at 384 x 384 on white.
@@ -135,6 +141,22 @@ await step('the SVG file is byte for byte what Node draws from the same pixels, 
   }
 });
 
+await step('the PDF and the DXF, made in the drawing worker, are byte for byte what Node makes', async () => {
+  const p = await ctx.newPage();
+  await p.goto(ORIGIN);
+  await until(p, DRAWN, 'a photo');
+  const pic = photoPicture(await pixelsIn(p, SAMPLE), { look: 'poster' }), text = await p.inputValue('#link');
+  const code = Array.from({ length: SETTINGS.variants }, (_, k) => encodeVariant(text, 16, k, { mode: 'exact', picture: pic })).sort((a, b) => b.likeness - a.likeness || a.variant - b.variant)[0];
+  const label = { code, look: pic.look, opts: { border: SETTINGS.border, style: 'squares', solid: false, draft: false }, frame: null };
+  await p.fill('#kerf', '0.15');
+  for (const [id, type, more] of [['#dlPdf', 'pdf', { title: `QR code for ${text}` }], ['#dlDxf', 'dxf', { kerf: 0.15 }]]) {
+    const [dl] = await Promise.all([p.waitForEvent('download'), p.click(id)]);
+    const widthMm = Number(dl.suggestedFilename().match(/-([\d.]+)mm/)[1]);
+    assert.ok(readFileSync(await dl.path()).equals(Buffer.from(MAKE[type]({ ...label, widthMm, ...more }).bytes)), `${type} at ${widthMm} mm`);
+  }
+  await p.close();
+});
+
 await step('the ink colours the Graphic look and the finders, byte for byte as Node draws it', async () => {
   await pick(page, 'ink', 'prussian');
   await until(page, () => document.querySelector('#art svg').outerHTML.includes('#133B5C'));
@@ -159,7 +181,7 @@ await step('a photo with big flat pale areas: tinted, no variant reads every way
   assert.equal(await svgDownload(page), nodeSVG(px, LINK, { safe: true }).svg, 'safe, from the best-looking');
   await page.click('#banner button:has-text("Use the tints anyway")');
   await until(page, () => !/Drawn without/.test(document.querySelector('#banner').textContent), null, 60000, /^Scans, \d of 6$/);
-  assert.equal(await svgDownload(page), nodeSVG(px, LINK, { variant: await variantShown(page) }).svg, 'tinted again, the same variant');
+  assert.equal(await svgDownload(page, { asks: true }), nodeSVG(px, LINK, { variant: await variantShown(page) }).svg, 'tinted again, the same variant');
 });
 
 await step('words: the tag drawn in the code and read back; no words, a plain code', async () => {
@@ -328,6 +350,35 @@ await step('the single offline file draws the sample photo and scans 6 of 6, wit
   await p.close();
 });
 
+await step('a code that missed a scan test is saved only after a yes, asked once for each code', async () => {
+  const c4 = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+  await c4.route('**/*', serve(ORIGIN));
+  // a camera too grainy for any code: every one reads five ways of six
+  await c4.addInitScript(() => { globalThis.TESSERA_NO_BACKGROUND = true; globalThis.TESSERA_TEST_LEVELS = { grain: 230 }; });
+  const p = await c4.newPage(), saved = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  p.on('download', (d) => saved.push(d.suggestedFilename()));
+  await p.goto(ORIGIN);
+  await until(p, () => true, null, 180000, /^Scans, 5 of 6$/);
+  assert.match(await p.textContent('#banner'), /grainy camera failed/);
+  await p.click('#dlSvg');
+  assert.equal(await p.textContent('#saveTitle'), 'This code missed 1 of its 6 scan tests');
+  assert.match(await p.textContent('#saveList'), /^Grainy camera/);
+  await p.screenshot({ path: shots + 'save-anyway.png' });
+  await p.click('#saveBack');
+  await p.waitForTimeout(400);
+  assert.deepEqual(saved, [], 'going back saves nothing');
+  await p.click('#dlSvg');
+  await Promise.all([p.waitForEvent('download'), p.click('#saveGo')]);
+  await Promise.all([p.waitForEvent('download'), p.click('#dlPdf')]);      // the same code: not asked again
+  assert.equal(await p.evaluate(() => document.querySelector('#saveDialog').open), false);
+  assert.equal(saved.length, 2);
+  await pick(p, 'style', 'dots');                                          // another label: asked again
+  await until(p, (s) => document.querySelector('#codeMeta').textContent.endsWith(`, ${s}.`), 'dots', 180000, /^(Scans, \d of 6|Did not scan)$/);
+  if (await p.isEnabled('#dlPng')) { await p.click('#dlPng'); assert.equal(await p.evaluate(() => document.querySelector('#saveDialog').open), true); }
+  await c4.close();
+});
+
 await step('a phone: the code first, the controls under it, nothing wider than the screen', async () => {
   const p = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
   await p.route('**/*', serve(ORIGIN));
@@ -339,6 +390,9 @@ await step('a phone: the code first, the controls under it, nothing wider than t
   assert.ok(art.y < link.y, 'the code above the link field');
   assert.ok(art.width >= 270, `the code ${Math.round(art.width)} px wide`);
   await p.screenshot({ path: shots + 'phone.png', fullPage: true });
+  // past the code, over plain text: the corner copy shows it
+  await p.evaluate(() => document.querySelector('#hHow').scrollIntoView({ block: 'start' }));
+  await p.waitForFunction(() => { const i = document.querySelector('#peekArt'); return !document.querySelector('#peek').hidden && i.naturalWidth > 0; }, null, { timeout: 5000 });
   await p.close();
 });
 

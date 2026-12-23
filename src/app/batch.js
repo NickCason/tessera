@@ -5,8 +5,7 @@
 // stays free while a batch runs.
 import { zip as zipAsync, zipSync } from 'fflate';
 import { toSVG } from '../core/render.js';
-import { toPDF, sheetPDF, SHEETS, STOCK, stockFrom, stockSheetPDF } from '../core/pdf.js';
-import { outlines, toDXF } from '../core/outline.js';
+import { SHEETS, STOCK, stockFrom, stockSheetPDF } from '../core/pdf.js';
 import { codeId, printCm, NIGHT, SETTINGS } from '../core/code.js';
 import { parseRows, fileNames, manifestCSV, textOutline, MAX_ROWS } from '../core/batch.js';
 import { checkLink } from '../core/linkcheck.js';
@@ -18,7 +17,8 @@ const NB = String.fromCharCode(160);             // a no-break space: a number k
 const FIRST_POOL = Array.from({ length: SETTINGS.variants }, (_, k) => k);
 
 // env: { newWorker(), prime(worker), pictureSpec(), settings(), styleLook(look), buildScene(code, look, opts, frame),
-//        download(blob, name), toast(text) }
+//        labelOfCode(code, { look, opts, frame }), makeFile(type, m), download(blob, name), toast(text) }
+// The files are made in the page's drawing worker (files.js), so the page stays free while a batch is packed.
 // prime(worker) hands a new worker the page's photo or logo, so "The picture above" draws the same picture.
 // settings(): { style, bg ('white', 'midnight', 'inverted'), one, solid(kind), frame, caption, printMm ('min' or mm), ecl, mode }
 export function initBatch(env) {
@@ -169,8 +169,8 @@ export function initBatch(env) {
       const look = env.styleLook(res.look);
       const solid = s.solid(res.kind) && !s.one;
       const caption = captionFrom === 'tag' && r.tag ? r.tag : s.caption;
-      const build = (code) => env.buildScene(code, look, { border: SETTINGS.border, style: s.style, solid },
-        { band: s.frame === 'band', caption, ground: s.bg === 'midnight' ? NIGHT : null });
+      const drawn = { look, opts: { border: SETTINGS.border, style: s.style, solid }, frame: { band: s.frame === 'band', caption, ground: s.bg === 'midnight' ? NIGHT : null } };
+      const build = (code) => env.buildScene(code, drawn.look, drawn.opts, drawn.frame);
       setChip(el.chip, 'info', 'Scan testing');
       let best = null;
       for (const cand of res.ranked) {
@@ -188,7 +188,7 @@ export function initBatch(env) {
       const png = await pngOf(best.svg, best.sc);
       el.img.src = png.thumb; el.img.classList.remove('qr-seen--slot'); el.img.alt = `Code for ${r.tag || r.link}`;
       setChip(el.chip, ok ? 'ok' : core ? 'warn' : 'bad', `${best.test.passed} of ${best.test.total}`);
-      made.push({ row: r, name: names[i], ...best, png: png.bytes, check: checks[i].issues.filter((x) => x.level !== 'info').map((x) => x.title).join('; ') });
+      made.push({ row: r, name: names[i], ...best, label: env.labelOfCode(best.code, drawn), png: png.bytes, check: checks[i].issues.filter((x) => x.level !== 'info').map((x) => x.title).join('; ') });
     }
     // every label at one width: the one chosen, or wider where a code needs it to read well
     const widthMm = Math.max(s.printMm === 'min' ? 0 : s.printMm, ...made.map((m) => (printCm(m.code) * 10 * m.sc.W) / (m.code.size + 2 * SETTINGS.border)));
@@ -196,16 +196,13 @@ export function initBatch(env) {
     for (const m of made) {
       if (want.has('svg')) files[`codes/${m.name}.svg`] = [new TextEncoder().encode(m.svg), { level: 6 }];
       if (want.has('png')) files[`codes/${m.name}.png`] = [m.png, { level: 0 }];
-      if (want.has('pdf')) files[`codes/${m.name}.pdf`] = [toPDF(m.sc, { widthMm, title: `QR code for ${m.row.link}` }), { level: 6 }];
-      const cut = m.sc.inner || m.sc;                       // the code, not On black's surround
-      if (want.has('dxf')) files[`codes/${m.name}.dxf`] = [new TextEncoder().encode(toDXF(outlines(cut), { W: cut.W, H: cut.H, widthMm: (widthMm * cut.W) / m.sc.W })), { level: 6 }];
+      if (want.has('pdf')) files[`codes/${m.name}.pdf`] = [(await env.makeFile('pdf', { ...m.label, widthMm, title: `QR code for ${m.row.link}` })).bytes, { level: 6 }];
+      if (want.has('dxf')) files[`codes/${m.name}.dxf`] = [(await env.makeFile('dxf', { ...m.label, widthMm })).bytes, { level: 6 }];
     }
     let summary = '';
     if (made.length) {
       progress(rows.length, rows.length, 'Laying out the sheet of labels');
-      const sheetLabels = made.map((m) => ({ scene: m.sc, tag: m.row.tag || m.row.link }));
-      const sh = stock ? stockSheetPDF(sheetLabels, { stock, title: `Tessera codes (${made.length})`, contoursFor: textOutline })
-        : sheetPDF(sheetLabels, { sheet, widthMm, title: `Tessera codes (${made.length})`, contoursFor: textOutline });
+      const sh = await env.makeFile('sheet', { labels: made.map((m) => ({ ...m.label, tag: m.row.tag || m.row.link })), stock, sheet, widthMm, title: `Tessera codes (${made.length})` });
       files[`label-sheet-${sheet}.pdf`] = [sh.bytes, { level: 6 }];
       files['codes.csv'] = [new TextEncoder().encode(manifestCSV(made.map((m) => ({
         tag: m.row.tag, link: m.row.link, file: m.name, id: codeId(m.code), size: m.code.size, variant: m.code.variant,

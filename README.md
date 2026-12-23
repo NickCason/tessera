@@ -37,7 +37,8 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
   quality report on the press's own sheet.
 - **Files**: PNG, SVG, a PDF the size of the label, a DXF for engravers (with the laser's kerf), a reveal
   video, a one-bit PNG and ZPL for label printers, a batch ZIP of many codes with a sheet of labels, and
-  mockups on a plaque, a business card, a slide and a sticker.
+  mockups on a plaque, a business card, a slide and a sticker. The PDF, the DXF and the batch's files are
+  made in the drawing worker. A code that missed a scan test is saved only after a yes.
 
 ## The photo, step by step (`src/core/photo.js`)
 
@@ -86,11 +87,11 @@ dialogs) is in `src/ui/kit.js`.
 
 ```sh
 npm install
-npm test            # 60 tests: the engine, photos (determinism, colours, grain, read-back through
+npm test            # 61 tests: the engine, photos (determinism, colours, grain, read-back through
                     # simulated grain), exports, batch, link check, payloads, ScanLab, labels
 npm run build       # dist/ (the web app) and dist/single/tessera.html (one offline file)
 PLAYWRIGHT=<path to a playwright package> npm run e2e   # if playwright is not installed here
-                    # Chromium, 17 steps: the photo code is byte for byte what Node draws from the same
+                    # Chromium, 19 steps: the photo code is byte for byte what Node draws from the same
                     # pixels; the safe look; words, a logo, styles, the recipe, the PNG, a batch, ScanLab
                     # and the report, the single file from disk, a phone's layout
 ```

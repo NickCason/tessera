@@ -164,3 +164,19 @@ test('On black: the label on a dark ground, the code untouched on its own white 
     else assert.deepEqual([b.x, b.y, b.w, b.h], [a.x + SURROUND, a.y + SURROUND, a.w, a.h]);
   });
 });
+
+test('files made from a label: the PDF is the whole label, the DXF only the code, both at true size', async () => {
+  const { MAKE, drawLabel } = await import('../src/app/files.js');
+  const { toPDF } = await import('../src/core/pdf.js');
+  const { makeCode, MARK_LOOK, NIGHT } = await import('../src/core/code.js');
+  const code = makeCode('https://example.com/feedback', { mode: 'exact' });
+  const label = { code, look: MARK_LOOK, opts: { border: 4, style: 'liquid', solid: false }, frame: { band: true, caption: 'Scan me', ground: NIGHT } };
+  const sc = drawLabel(label);
+  assert.ok(sc.inner && sc.H > sc.W, 'on black, with a band');
+  assert.deepEqual(MAKE.pdf({ ...label, widthMm: 40, title: 't' }).bytes, toPDF(sc, { widthMm: 40, title: 't' }));
+  const dxf = new TextDecoder().decode(MAKE.dxf({ ...label, widthMm: 40 }).bytes);
+  const max = Number(dxf.match(/\$EXTMAX\r\n10\r\n([\d.]+)/)[1]);
+  assert.ok(Math.abs(max - (40 * sc.inner.W) / sc.W) < 0.001, `the code cut ${max} mm wide of a 40 mm label`);
+  const sheet = MAKE.sheet({ labels: [{ ...label, tag: 'One' }, { ...label, tag: 'Two' }], sheet: 'letter', widthMm: 40, title: 's' });
+  assert.ok(sheet.pages === 1 && sheet.perPage > 2 && sheet.bytes.length > 1000);
+});
