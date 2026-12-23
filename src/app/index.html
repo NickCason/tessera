@@ -7,6 +7,8 @@
 <meta name="description" content="Picture QR codes drawn by the code's own modules, scan-tested before you take them.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="press.css">
+<link rel="preload" href="zxing_reader.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="preload" href="fonts/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
 
@@ -17,14 +19,15 @@
     <span class="ts-tag">Pictures made of the code itself</span>
   </a>
   <div class="ts-head__actions">
-    <button class="st-btn st-btn--quiet" id="copyRecipe" data-i="link" disabled><span class="st-btn__label">Copy recipe</span></button>
+    <button class="st-btn st-btn--quiet" id="copyRecipe" data-i="link" title="Copy recipe: a link that makes this exact code again" disabled><span class="st-btn__label">Copy recipe</span></button>
     <button class="st-btn st-btn--quiet" id="copyPng" data-i="copy" disabled><span class="st-btn__label">Copy image</span></button>
     <button class="st-btn" id="dlSvg" data-i="download" disabled><span class="st-btn__label">SVG</span></button>
-    <button class="st-btn st-btn--primary" id="dlPng" data-i="download" disabled><span class="st-btn__label">Download PNG</span></button>
+    <button class="st-btn st-btn--primary" id="dlPng" data-i="download" disabled><span class="st-btn__label"><span class="ts-wide-only">Download </span>PNG</span></button>
   </div>
 </header>
 
 <main class="ts-main">
+<h1 class="st-vh">Tessera: picture QR codes drawn by the code's own modules</h1>
 <!-- the top: the job's three zones. The stage is pinned while these scroll, and only while they do. -->
 <div class="ts-top">
 
@@ -134,7 +137,7 @@
       <div id="wordsBox" class="st-stack" hidden>
         <label class="st-field"><span class="st-field__label">Words</span>
           <input type="text" id="words" maxlength="40" autocomplete="off" spellcheck="false" value="Pinot noir" aria-describedby="wordsHint">
-          <span class="st-field__hint" id="wordsHint">A name, a room, a tag: short is clearest. Type " / " to start a new line (up to three).</span></label>
+          <span class="st-field__hint" id="wordsHint">A name, a room, a tag: short is clearest. Type " / " to start a new line (up to three). <span id="wordsCount"></span></span></label>
         <fieldset class="st-seg">
           <legend class="st-legend">Colour of the words</legend>
           <div class="st-swatches">
@@ -158,7 +161,7 @@
     </section>
 
     <section class="st-sheet" aria-labelledby="hStyle">
-      <h2 class="st-h2" id="hStyle">Look</h2>
+      <h2 class="st-h2" id="hStyle">Style</h2>
       <fieldset class="st-seg">
         <legend class="st-legend">How the modules are drawn</legend>
         <div class="st-seg__row">
@@ -170,7 +173,7 @@
         </div>
       </fieldset>
       <fieldset class="st-seg">
-        <legend class="st-legend">Background (N)</legend>
+        <legend class="st-legend">Background</legend>
         <div class="st-seg__row">
           <label><input type="radio" name="bg" value="white" checked><span>White</span></label>
           <label><input type="radio" name="bg" value="midnight"><span>On black</span></label>
@@ -212,7 +215,7 @@
       <header>
         <div class="st-sheet__titles">
           <h2 class="st-h2" id="hDensity">Density</h2>
-          <p class="st-meta">Fewer modules read from further away and print smaller; more draw the picture finer. Each is read back as you go.</p>
+          <p class="st-meta">Modules are the code's squares. Fewer read from further away and print smaller; more draw the picture finer. Each is read back as you go.</p>
         </div>
       </header>
       <fieldset class="st-tiles qr-tiles" id="tiles">
@@ -275,6 +278,7 @@
             <label class="st-radio"><input type="radio" name="ecl" value="M" aria-describedby="hEclM"><span>Sturdy (level M)</span>
               <span class="st-radio__hint" id="hEclM" aria-hidden="true">Survives about twice the damage: a scuffed label, a fold, glare. The picture is a little rougher.</span></label>
           </fieldset>
+          <label class="st-check"><input type="checkbox" id="keysOn" checked><span>Single-key shortcuts (S, K, B, F, N, O, M, W, [ and ]), while no field or button has focus</span></label>
           <fieldset class="st-radios">
             <legend class="st-legend">How the link is written</legend>
             <label class="st-radio"><input type="radio" name="mode" value="exact" checked aria-describedby="hExact"><span>Exact link</span>
@@ -299,6 +303,7 @@
         <p class="ts-proof__meta" id="codeMeta">Paste a link to draw its code.</p>
         <span class="st-chip" id="stateChip" role="status">Waiting for a link</span>
       </div>
+      <div id="banner" role="status" hidden></div>
       <div class="ts-plate">
         <span class="ts-crop ts-crop--tl" aria-hidden="true"></span><span class="ts-crop ts-crop--tr" aria-hidden="true"></span>
         <span class="ts-crop ts-crop--bl" aria-hidden="true"></span><span class="ts-crop ts-crop--br" aria-hidden="true"></span>
@@ -311,14 +316,14 @@
       <div class="ts-tools__group" role="group" aria-label="Variants">
         <button class="st-btn" id="shuffle" data-i="refresh" title="Shuffle: 12 new variants (S)" disabled>Shuffle</button>
         <button class="st-btn" id="more" data-i="search" title="Keep looking: 300 more variants for a better likeness (K)" disabled>Keep looking</button>
-        <button class="st-btn st-btn--quiet" id="best" data-i="star" title="Best of the first 12 (B)" disabled>Best</button>
+        <button class="st-btn st-btn--quiet" id="best" data-i="star" title="The best-looking of every variant drawn so far (B)" disabled>Best</button>
+        <button class="st-btn st-btn--primary" id="betterReady" data-i="star" hidden>Show the better variant</button>
       </div>
       <div class="ts-tools__group" role="group" aria-label="View">
         <button class="st-btn st-btn--quiet" id="overlay" aria-pressed="false" title="Show the picture (M)">Show the picture</button>
         <button class="st-btn st-btn--quiet" id="watch" data-i="history" title="Replay how this code was solved (W)" disabled>Watch it solve</button>
       </div>
     </div>
-    <div id="banner" role="status" hidden></div>
     <dl class="ts-facts">
       <div><dt>Scans as</dt><dd class="st-num" id="fReads">—</dd></div>
       <div><dt>Density</dt><dd class="st-num" id="fSize">—</dd></div>
@@ -338,6 +343,19 @@
       </header>
       <fieldset class="st-tiles qr-gallery-tiles" id="gallery">
         <legend class="st-vh">Variant</legend>
+        <!-- twelve places, there from the first paint, so the panel never grows as its codes come -->
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
+        <label class="st-tile is-stale"><input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span><span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span><span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span></label>
       </fieldset>
     </section>
 
@@ -345,7 +363,7 @@
       <header>
         <div class="st-sheet__titles">
           <h2 class="st-h2" id="hScan">Scan test</h2>
-          <p class="st-meta" id="scanMeta">Six ways a phone's camera sees a code, each read by ZXing.</p>
+          <p class="st-meta" id="scanMeta">Six ways a phone's camera sees a code, each read by ZXing, a widely used barcode reader.</p>
         </div>
         <div class="st-row">
           <button class="st-btn st-btn--small" id="scanThis" data-i="refresh" disabled>Scan this</button>
@@ -362,7 +380,7 @@
         <p class="st-sub" id="labMeta">ScanLab puts the code through 120 damaged pictures (scuffs, grime, glare, blur, angles and curves, low light), each read by ZXing and by jsQR, a second reader written apart from it.</p>
         <div class="st-row">
           <button class="st-btn st-btn--small" id="labRun" data-i="inspection" disabled>Run ScanLab</button>
-          <button class="st-btn st-btn--small st-btn--quiet" id="labReport" data-i="report" disabled>Quality report</button>
+          <button class="st-btn st-btn--small st-btn--quiet" id="labReport" data-i="report" title="Opens the browser's print dialog: print it or save it as a PDF" disabled>Print quality report</button>
         </div>
         <div class="st-progress" role="progressbar" aria-labelledby="labMeta" aria-valuemin="0" aria-valuemax="100" id="labProgress" hidden><span style="--value: 0%"></span></div>
         <div class="st-table-wrap" id="labTable" hidden>
@@ -403,7 +421,7 @@
         <input type="text" id="kerf" inputmode="decimal" autocomplete="off" value="0" aria-describedby="kerfHint">
         <span class="st-field__hint" id="kerfHint">The width the engraver's beam cuts. The DXF's dark parts are drawn half of it smaller all round, so what is engraved comes out true. 0 leaves them as drawn.</span></label>
       <h3 class="st-h3" id="lpTitle">Label printer</h3>
-      <div class="st-pair" role="group" aria-labelledby="lpTitle">
+      <div class="st-pair st-pair--wide" role="group" aria-labelledby="lpTitle">
         <label class="st-field"><span class="st-field__label">Resolution</span>
           <select id="lpDpi"><option value="203">203 dots an inch</option><option value="300" selected>300 dots an inch</option><option value="600">600 dots an inch</option></select></label>
         <label class="st-field"><span class="st-field__label">Label</span><select id="lpSize"></select></label>
@@ -546,8 +564,9 @@
         <p>The page's address always holds the recipe for the code on screen. Copy recipe shares it; opening it, or
           pasting it into the link field, makes the same code again. Back and Forward undo and redo each change.
           Nothing you type or choose leaves this browser.</p>
-        <p>Keys, outside a text field: S shuffles, K keeps looking, B goes back to the best, F fills the shapes,
-          N steps the background, O draws one colour, M shows the picture, W watches it solve, [ and ] step the density.</p>
+        <p>Keys, while no field or button has focus: S shuffles, K keeps looking, B goes back to the best, F fills the shapes,
+          N steps the background, O draws one colour, M shows the picture, W watches it solve, [ and ] step the density.
+          They can be turned off under More options.</p>
       </div>
       <details class="st-details">
         <summary><h3 class="st-h3">Credits and licences</h3></summary>

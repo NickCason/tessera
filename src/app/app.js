@@ -10,7 +10,7 @@ import { outlines, toDXF } from '../core/outline.js';
 import { prepare, drawRipple, videoType, recordReveal } from './ripple.js';
 import { initBatch } from './batch.js';
 import { checkLink } from '../core/linkcheck.js';
-import { KINDS, buildPayload, readPayload, payloadName, holdsSecret } from '../core/payload.js';
+import { KINDS, buildPayload, readPayload, payloadName, holdsSecret, fieldProblems } from '../core/payload.js';
 import { playSolve } from './inside.js';
 import { reportHTML, printReport } from './report.js';
 import { LABEL_SIZES, fitDots, labelFiles } from '../core/labels.js';
@@ -24,6 +24,7 @@ import { cameraAvailable, cameraScan } from './camera.js';
 import WORKER_SOURCE from 'virtual:worker';
 import SCANLAB_SOURCE from 'virtual:scanlab';
 import SCAN_SOURCE from 'virtual:scan';
+import SCENE_SOURCE from 'virtual:scene';
 import { DAMAGE, TRIALS, seedOf } from '../core/scanlab.js';
 
 const $ = (id) => document.getElementById(id);
@@ -45,7 +46,7 @@ const ui = {
   kerf: $('kerf'), lpDpi: $('lpDpi'), lpSize: $('lpSize'), lpHint: $('lpHint'), labelPng: $('dlLabelPng'), zpl: $('dlZpl'),
   labRun: $('labRun'), labReport: $('labReport'), labMeta: $('labMeta'), labProgress: $('labProgress'), labTable: $('labTable'), labRows: $('labRows'), recentBox: $('recentBox'), recent: $('recent'), recentClear: $('recentClear'),
   watch: $('watch'), mockups: $('mockups'),
-  useNote: $('useNote'), useGo: $('useGo'), peek: $('peek'), peekArt: $('peekArt'),
+  useNote: $('useNote'), useGo: $('useGo'), peek: $('peek'), peekArt: $('peekArt'), betterReady: $('betterReady'),
 };
 const BORDER = SETTINGS.border;
 const FIRST_POOL = Array.from({ length: SETTINGS.variants }, (_, k) => k);
@@ -71,6 +72,16 @@ const state = {
 };
 let seq = 0;
 let cur = null;               // the request on screen
+// The background search waits while the page is hidden (a tab in the background costs nothing) and while
+// ScanLab runs (it has the processor to itself); the worker holds between two codes.
+let labBusy = false, searchPaused = false;
+function syncSearchPause() {
+  const want = document.hidden || labBusy;
+  if (want === searchPaused) return;
+  searchPaused = want;
+  worker.postMessage({ type: want ? 'pause' : 'resume' });
+}
+document.addEventListener('visibilitychange', syncSearchPause);
 
 const radio = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
 const mode = () => radio('mode');
@@ -98,12 +109,56 @@ const GROUND = NIGHT;                                   // On black's ground
 const modulesOf = (v) => 4 * v + 17;
 // A code as the page draws it: the style, the colours, and (frame: true, for the code itself, not the
 // thumbnails) the label's band.
-function sceneOf(code, { border = BORDER, draft = false, frame = false } = {}) {
-  const sc = scene(code, code.cls, lookNow(), { border, style: state.style, solid: solidOn() && !state.one, draft });
-  if (!frame) return sc;
-  const label = state.frame === 'band' ? framed(sc, { caption: ui.caption.value }) : sc;
-  return state.bg === 'midnight' ? surround(label, { colour: GROUND }) : label;
+// The same code drawn the same way is the same scene, so each is kept with its code (for as long as the code
+// is), by everything the drawing depends on: a code read and then shown, or shown and then read, is drawn once.
+const sceneMemo = new WeakMap();
+const memoOf = (code) => { let m = sceneMemo.get(code); if (!m) { m = new Map(); sceneMemo.set(code, m); } return m; };
+const keep = (memo, key, sc) => { memo.delete(key); if (memo.size >= 6) memo.delete(memo.keys().next().value); memo.set(key, sc); };
+// everything a scene depends on, as the page is now
+function sceneSpec(code, { border = BORDER, draft = false, frame = false } = {}) {
+  const look = lookNow(), solid = solidOn() && !state.one;
+  const band = frame && state.frame === 'band', ground = frame && state.bg === 'midnight';
+  const key = JSON.stringify([state.style, solid, draft, border, frame ? [state.frame, band ? ui.caption.value : '', ground] : 0, look]);
+  return { key, look, opts: { border, style: state.style, solid, draft }, frame: frame ? { band, caption: ui.caption.value, ground: ground ? GROUND : null } : null };
 }
+function sceneFromSpec(code, spec) {
+  const sc = scene(code, code.cls, spec.look, spec.opts);
+  if (!spec.frame) return sc;
+  const label = spec.frame.band ? framed(sc, { caption: spec.frame.caption }) : sc;
+  return spec.frame.ground ? surround(label, { colour: GROUND }) : label;
+}
+function sceneOf(code, opts = {}) {
+  const spec = sceneSpec(code, opts), memo = memoOf(code), had = memo.get(spec.key);
+  if (had && !(had instanceof Promise)) return had;
+  const out = sceneFromSpec(code, spec);
+  if (!(had instanceof Promise)) keep(memo, spec.key, out);
+  return out;
+}
+// The same, waited for: a molten scene is drawn in the scene worker (the page stays free while it traces);
+// any other style is quick enough to draw here. Asked twice, the second asking waits for the first.
+const OFF_PAGE = new Set(['molten']);
+const sceneWorker = new Worker(URL.createObjectURL(new Blob([SCENE_SOURCE], { type: 'text/javascript' })));
+const sceneWaits = new Map();
+let sceneSeq = 0;
+sceneWorker.onmessage = (e) => { const w = sceneWaits.get(e.data.id); if (w) { sceneWaits.delete(e.data.id); w(e.data); } };
+// a scene from the worker (null if it failed there)
+const offPage = (code, look, opts, frame) => new Promise((res) => {
+  const id = ++sceneSeq;
+  sceneWaits.set(id, (m) => res(m.scene || null));
+  sceneWorker.postMessage({ id, code: { size: code.size, modules: code.modules, dark: code.dark, cls: code.cls }, look, opts, frame });
+});
+function sceneFor(code, opts = {}) {
+  if (!OFF_PAGE.has(state.style)) return Promise.resolve(sceneOf(code, opts));
+  const spec = sceneSpec(code, opts), memo = memoOf(code), had = memo.get(spec.key);
+  if (had) return had instanceof Promise ? had : Promise.resolve(had);
+  const asked = offPage(code, spec.look, spec.opts, spec.frame).then((sc) => {
+    if (memo.get(spec.key) === asked) { if (sc) keep(memo, spec.key, sc); else memo.delete(spec.key); }
+    return sc || sceneFromSpec(code, spec);                         // a failure in the worker: drawn here, as asked
+  });
+  memo.set(spec.key, asked);
+  return asked;
+}
+
 const draw = (code, { px = 10, title = '', ...opts } = {}) => toSVG(sceneOf(code, opts), { px, title });
 
 // ---------------------------------------------------------------------------------------------
@@ -120,6 +175,9 @@ let standing = null;
 // action: { label, run } for a button in the banner.
 function setBanner(kind, title, body = '', action = null) {
   if (!kind) { ui.banner.hidden = true; ui.banner.innerHTML = ''; return; }
+  // the proof is scrolled away (a phone, low on the page): the news comes to where you are too
+  if ((kind === 'bad' || kind === 'warn') && !artSeen && ui.banner.dataset.said !== title) toast(`${title}.`);
+  ui.banner.dataset.said = title;
   ui.banner.hidden = false;
   ui.banner.className = `st-banner st-banner--${kind}`;
   ui.banner.innerHTML = '';
@@ -132,6 +190,25 @@ function setBanner(kind, title, body = '', action = null) {
     btn.addEventListener('click', action.run);
     row.append(btn); ui.banner.append(row);
   }
+}
+// A field's own error: a sentence under it, the field marked invalid for a screen reader and outlined.
+function fieldError(input, msg) {
+  if (!input.id) input.id = `f-${input.closest('[data-kind]') ? input.closest('[data-kind]').dataset.kind : 'x'}-${input.dataset.f || 'field'}`;
+  const id = `${input.id}-error`;
+  let el = document.getElementById(id);
+  const ids = new Set((input.getAttribute('aria-describedby') || '').split(' ').filter(Boolean));
+  if (!msg) {
+    if (el) el.remove();
+    input.removeAttribute('aria-invalid');
+    ids.delete(id);
+    if (ids.size) input.setAttribute('aria-describedby', [...ids].join(' ')); else input.removeAttribute('aria-describedby');
+    return;
+  }
+  if (!el) { el = document.createElement('span'); el.id = id; el.className = 'st-field__error'; input.insertAdjacentElement('afterend', el); }
+  el.textContent = msg;
+  input.setAttribute('aria-invalid', 'true');
+  ids.add(id);
+  input.setAttribute('aria-describedby', [...ids].join(' '));
 }
 const canCopy = () => !!(navigator.clipboard && window.ClipboardItem && window.isSecureContext);
 function setDownloads(on) {
@@ -198,6 +275,23 @@ function resetRows(words = 'Not run') { for (const c of CONDITIONS) setRow(c.key
 // transparency kept), whose pixels go to the worker with the ink.
 
 let own = { file: null, ready: false, failed: false, pending: 0, url: '', pixels: null, info: null };
+// The file chosen for a photo and the one for a logo, apart: switching between them never hands one the other's.
+const chosen = { photo: null, own: null };
+const slot = () => (picKind() === 'photo' ? 'photo' : 'own');
+const dropNote = () => ui.upload.querySelector('.st-drop__files');
+function showChosen() { const f = chosen[slot()]; dropNote().textContent = f ? f.name : ''; dropNote().classList.remove('is-error'); }
+const HEIC = (f) => !!f && (/hei[cf]/i.test(f.type) || /\.hei[cf]$/i.test(f.name));
+// a file that cannot be read: the note under the drop zone, a toast, and the banner on the proof
+function unreadable(file, kind) {
+  chosen[kind === 'photo' ? 'photo' : 'own'] = null;
+  const why = HEIC(file) ? 'An iPhone photo in HEIC: this browser cannot open it. Share it as a JPEG (or set the camera to Most Compatible) and choose it again.'
+    : `${file ? file.name : 'That file'} is not an image this browser can open. Choose a PNG, JPEG, WebP or SVG file.`;
+  dropNote().textContent = why;
+  dropNote().classList.add('is-error');
+  toast(HEIC(file) ? 'HEIC photos cannot be read here: choose a JPEG.' : 'That file is not an image this browser can open.');
+  return why;
+}
+let photoStanding = null;                          // the photo's own note (a file that could not be read)
 async function loadOwn(file) {
   state.engine = ENGINE;                                           // a new image: this page's engine
   const id = own.pending + 1;
@@ -208,7 +302,7 @@ async function loadOwn(file) {
   try { await img.decode(); } catch {
     if (id !== own.pending) return;
     own.failed = true;
-    standing = ['bad', 'This image could not be read', 'Choose a PNG, JPEG, SVG or WebP file. The code shows the mark until then.'];
+    standing = ['bad', 'This image could not be read', `${unreadable(file, 'own')} The code shows the mark until then.`];
     request();
     return;
   } finally { URL.revokeObjectURL(img.src); }
@@ -242,16 +336,30 @@ async function loadPhoto(file) {
   img.src = src;
   try { await img.decode(); } catch {
     if (id !== photo.pending) return;
-    standing = ['bad', 'This photo could not be read', 'Choose a PNG, JPEG or WebP file. The sample stays until then.'];
+    if (file) photoStanding = ['bad', 'This photo could not be read', `${unreadable(file, 'photo')} The sample stays until then.`];
     loadPhoto(null);
     return;
   } finally { if (file) URL.revokeObjectURL(src); }
+  if (file) photoStanding = null;
   const S = 384, canvas = document.createElement('canvas');
   canvas.width = canvas.height = S;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, S, S);
   const w = img.naturalWidth || S, h = img.naturalHeight || S, side = Math.min(w, h);
-  ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, S, S);
+  // A big photo (a phone's 12 or 48 megapixels) is shrunk off the page first: drawn straight from the
+  // decoded image, the page would stop for as long as the shrinking takes.
+  let src2 = img, sw = w, sh = h;
+  if (file && w * h > 4e6 && typeof createImageBitmap === 'function') {
+    try {
+      const k = 1024 / Math.max(w, h);
+      const bmp = await createImageBitmap(file, { resizeWidth: Math.round(w * k), resizeHeight: Math.round(h * k), resizeQuality: 'high' });
+      if (id !== photo.pending) { bmp.close(); return; }
+      if ((bmp.width >= bmp.height) === (w >= h)) { src2 = bmp; sw = bmp.width; sh = bmp.height; } else bmp.close();   // turned: the plain way
+    } catch { /* this browser cannot: drawn from the image as before */ }
+  }
+  const s2 = Math.min(sw, sh);
+  ctx.drawImage(src2, (sw - s2) / 2, (sh - s2) / 2, s2, s2, 0, 0, S, S);
+  if (src2 !== img) src2.close();
   const px = ctx.getImageData(0, 0, S, S);
   if (id !== photo.pending) return;
   photo.url = canvas.toDataURL('image/jpeg', 0.85);
@@ -278,7 +386,7 @@ function onPicture(m) {
   }
   request();
 }
-const syncPhotoNote = () => { ui.photoNote.textContent = PHOTO_NOTES[photoLook()] + (photo.sample ? ' Until you choose a photo, the sample is a bunch of grapes.' : ''); };
+const syncPhotoNote = () => { ui.photoNote.textContent = PHOTO_NOTES[photoLook()] + (photo.sample ? ' Until you choose a photo, the sample is a bunch of grapes (Show the picture lays it over the code).' : ''); };
 const PHOTO_NOTES = {
   graphic: 'Graphic: a bold stencil in one ink.',
   portrait: 'Portrait: light and shade as the photo has them, dithered around the modules the code must keep, outlines first, in the photo\'s own colours.',
@@ -289,15 +397,17 @@ function syncPicture() {
   ui.wordsBox.hidden = !(k === 'words' || k === 'markwords');
   ui.uploadBox.hidden = !(needsImage() || k === 'photo');
   ui.photoBox.hidden = k !== 'photo';
-  ui.upLeadText.textContent = k === 'photo' ? 'Drop a photo here, or choose one' : 'Drop a logo here, or choose one';
+  const touch = matchMedia('(hover: none)').matches;            // nothing is dropped on a phone
+  ui.upLeadText.textContent = k === 'photo' ? (touch ? 'Choose a photo' : 'Drop a photo here, or choose one') : (touch ? 'Choose a logo' : 'Drop a logo here, or choose one');
+  showChosen();
   syncPhotoNote();
   if (k === 'photo') {
-    const file = uploadFiles(ui.upload)[0] || null;
+    const file = chosen.photo;
     if (file !== photo.file) { loadPhoto(file); return; }
     if (!photo.ready) return;                                  // the photo is on its way; it asks again
   }
   if (needsImage()) {
-    const file = uploadFiles(ui.upload)[0] || null;
+    const file = chosen.own;
     if (file !== own.file) { loadOwn(file); return; }
   }
   request();
@@ -348,42 +458,60 @@ function fillFields(kind, fields) {
 }
 const payloadNow = () => (kindNow() === 'link' ? normaliseLink(ui.link.value) : buildPayload(kindNow(), fieldsOf(kindNow())));
 function syncKind() { for (const k of KINDS) boxOf(k).hidden = k !== kindNow(); }
+// What was typed wrong in the form, under each field (a needed field left empty is only waited for).
+function showFieldProblems() {
+  const kind = kindNow();
+  if (kind === 'link') return;
+  const probs = fieldProblems(kind, fieldsOf(kind));
+  for (const el of boxOf(kind).querySelectorAll('[data-f]')) if (el.type !== 'checkbox' && el.tagName !== 'SELECT') fieldError(el, probs[el.dataset.f] || null);
+}
 
-function request({ deep = null } = {}) {
+function request({ deep = null, keep = null } = {}) {
   showLinkCheck();
+  showFieldProblems();
+  if (kindNow() === 'link') fieldError(ui.link, null);
+  if (!ui.variantNo.value.trim() || /^\d{1,9}$/.test(ui.variantNo.value.trim())) fieldError(ui.variantNo, null);   // (9) emptied or mended
   syncUse();
   const text = payloadNow();
   const id = ++seq;
   setDownloads(false);
   setControls(false);
+  hideBetter();
+  if (labBusy) { resetLab(); labBusy = false; syncSearchPause(); }     // a new request: ScanLab's run was another code's
   if (!text) {
     cur = null;
+    worker.postMessage({ type: 'cancel' });
     clearCode(kindNow() === 'link' ? 'Paste a link to draw its code.' : 'Fill in the form to draw its code.');
     setChip('', kindNow() === 'link' ? 'Waiting for a link' : 'Waiting for the form');
     setBanner(null);
+    clearGallery();
     return;
   }
   if (mode() === 'strict' && text.includes('#')) {
     cur = null;
+    worker.postMessage({ type: 'cancel' });
     clearCode('');
     setChip('warn', 'Not drawn');
     setBanner('warn', 'This link already has a # part', 'A number tail would change where the link goes. Choose "Exact link" under More options.');
+    clearGallery();
     return;
   }
   if (needsImage() && own.file && !own.ready && !own.failed) return;  // the picture is on its way; it asks again
   const spec = pictureSpec();
   // the twelve best of a search belong to the link and picture searched: anything else starts again
-  const key = JSON.stringify([text, mode(), ecl(), state.density, spec, state.engine, needsImage() ? own.pending : 0]);
+  const key = JSON.stringify([text, mode(), ecl(), state.density, spec, state.engine, needsImage() ? own.pending : picKind() === 'photo' ? photo.pending : 0]);
   if (state.deep && state.deep.key !== key) { state.deep = null; state.pool = FIRST_POOL; }
   const before = cur && cur.code ? cur.code.variant : null;
   cur = { id, deepKey: key, text, kind: spec.kind, mode: mode(), ecl: ecl(), plan: null, code: null, look: MARK_LOOK, svg: '', scene: null, W: 0, H: 0, ranked: null, fallback: false, gallery: new Map(), busy: true,
     shuffled: !!(deep && deep.more), before };
-  if (needsImage() && standing) setBanner(...standing); else setBanner(null);
+  if (keep) { cur.engaged = true; cur.kept = true; cur.keepBetter = keep.better; }
+  const note = picKind() === 'photo' ? photoStanding : needsImage() ? standing : null;
+  if (note) setBanner(...note); else setBanner(null);
   if (needsImage() && !own.file) setBanner('info', 'Choose an image', 'Until then the code draws the mark.');
   syncToggles();
   setChip('info', 'Drawing', true);
   ui.meta.textContent = 'Drawing the picture into the code.';
-  worker.postMessage({ type: 'make', id, text, mode: cur.mode, ecl: cur.ecl, density: state.density, variant: state.variant, pool: state.pool, picture: spec, engine: state.engine, deep });
+  worker.postMessage({ type: 'make', id, text, mode: cur.mode, ecl: cur.ecl, density: state.density, variant: keep ? keep.variant : state.variant, pool: state.pool, picture: spec, engine: state.engine, deep });
 }
 
 function clearCode(meta) {
@@ -406,12 +534,14 @@ worker.onmessage = (e) => {
   if (m.type === 'traced') { onTraced(m); return; }
   if (!cur || m.id !== cur.id) return;                             // a newer request is on its way
   if (m.type === 'none') {
-    dropStale();
+    clearGallery();
     clearCode('');
     setChip('bad', 'Not drawn');
     setBanner('bad', m.version ? `Too long for ${modulesOf(m.version)} modules` : 'Too long for a QR code',
       m.version ? 'Choose a finer density, or a shorter link.' : 'A QR code holds up to about 2,900 characters. Use a shorter link.');
+    if (!m.version && kindNow() === 'link') fieldError(ui.link, `Too long for a QR code: it holds up to about 2,900 characters, and this is ${ui.link.value.trim().length.toLocaleString('en-US')}.`);
   } else if (m.type === 'error') {
+    clearGallery();
     setChip('bad', 'Not drawn');
     setBanner('bad', 'The code could not be drawn', m.error);
   } else if (m.type === 'plan') onPlan(m);
@@ -466,6 +596,7 @@ function onPlan(m) {
     ui.tiles.dataset.rec = String(m.recommended);
   }
   for (const [v, label] of tileEls) {
+    label.classList.remove('is-stale');
     label.querySelector('input').checked = state.density === 'auto' ? v === m.recommended : v === state.density;
     const chip = label.querySelector('.st-chip');
     chip.className = 'st-chip st-chip--info';
@@ -479,11 +610,20 @@ function onPlan(m) {
 // never empties and refills (which made everything below it jump).
 const staleGallery = () => ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.classList.add('is-stale'));
 const dropStale = () => ui.gallery.querySelectorAll('.st-tile.is-stale').forEach((t) => t.remove());
+// No code (no link yet, too long, not drawn): the panel keeps its twelve places, empty, and says so; the
+// density tiles dim. The first codes fill the places where they are, so nothing below moves.
+function clearGallery({ quiet = false } = {}) {
+  if (cur) cur.gallery = new Map();
+  ui.gallery.querySelectorAll('.st-tile').forEach((t) => t.remove());
+  for (let k = 0; k < SETTINGS.variants; k++) ui.gallery.append(variantTile());
+  if (!quiet) ui.galleryMeta.textContent = 'No code yet: the variants come once there is something to draw.';
+  for (const label of tileEls.values()) label.classList.add('is-stale');
+}
 function galleryWords() {
-  if (state.deep) return `The twelve best-looking of ${state.deep.searched.toLocaleString('en-US')} variants for this link, each with its likeness. Choose one, keep looking, or go back to the first twelve with Best.`;
+  if (state.deep) return `The twelve best-looking of ${state.deep.searched.toLocaleString('en-US')} variants for this link, each with its likeness to the picture (out of 100). Choose one, shuffle, or keep looking; Best goes back to the best-looking.`;
   return state.pool === FIRST_POOL
-    ? 'Twelve codes for this link, each with its likeness to the picture. Choose one, shuffle for twelve more, or keep looking for better ones.'
-    : 'Twelve shuffled codes, each with its likeness. Choose one, shuffle again, or go back to the first twelve with Best.';
+    ? 'Twelve codes for this link, each with its likeness to the picture (out of 100). Choose one, shuffle for twelve more, or keep looking for better ones.'
+    : 'The twelve best-looking codes drawn so far, each with its likeness to the picture (out of 100). Choose one, shuffle again, or keep looking.';
 }
 
 async function onTile(m) {
@@ -496,7 +636,9 @@ async function onTile(m) {
   const chip = label.querySelector('.st-chip');
   chip.textContent = 'Reading';
   const side = Math.round((m.code.size + 2 * BORDER) * LEVELS.closePx);
-  const text = await readScene(sceneOf(m.code, { draft: true }), side, side, { invert: inverted() });
+  const sc = await sceneFor(m.code, { draft: true });
+  if (!cur || cur.id !== id) return;
+  const text = await readScene(sc, side, side, { invert: inverted() });
   if (!cur || cur.id !== id) return;
   const ok = text === m.code.text;
   chip.className = 'st-chip ' + (ok ? 'st-chip--ok' : 'st-chip--bad');
@@ -511,30 +653,34 @@ function onVariant(m) {
   cur.gallery.set(c.variant, c);
   // a tile waiting for its new code takes it in place (the same element: nothing moves); else a new tile
   let label = ui.gallery.querySelector('.st-tile.is-stale');
-  if (!label) {
-    label = document.createElement('label');
-    label.className = 'st-tile';
-    label.innerHTML = '<input type="radio" name="variantPick"><span class="st-tile__state" aria-hidden="true">Shown</span>'
-      + '<span class="st-tile__title"></span><span class="qr-thumb" aria-hidden="true"></span>'
-      + '<span class="st-tile__value st-num"></span><span class="st-tile__label">likeness</span>';
-    const input = label.querySelector('input');
-    input.addEventListener('change', () => {
-      if (!input.checked) return;
-      state.variant = Number(input.value);
-      ui.variantNo.value = input.value;
-      delete ui.variantNo.dataset.typed;
-      request();
-    });
-    ui.gallery.append(label);
-  }
+  if (!label) { label = variantTile(); ui.gallery.append(label); }
+  label.querySelector('input').disabled = false;
   const input = label.querySelector('input');
   input.value = String(c.variant);
   input.setAttribute('aria-label', `Variant ${c.variant}, likeness ${Math.round(c.likeness * 100)}`);
   label.querySelector('.qr-thumb').replaceChildren(thumbOf(c));
   label.querySelector('.st-tile__title').textContent = `Variant ${c.variant}`;
   label.querySelector('.st-tile__value').textContent = String(Math.round(c.likeness * 100));
+  label.title = `Variant ${c.variant}: likeness ${Math.round(c.likeness * 100)} out of 100`;
   label.classList.remove('is-stale');
   markGallery();
+}
+// A variant's tile; until a code takes it, a dimmed place keeping the panel's shape.
+function variantTile() {
+  const label = document.createElement('label');
+  label.className = 'st-tile is-stale';
+  label.innerHTML = '<input type="radio" name="variantPick" disabled><span class="st-tile__state" aria-hidden="true">Shown</span>'
+    + '<span class="st-tile__title">Variant</span><span class="qr-thumb" aria-hidden="true"></span>'
+    + '<span class="st-tile__value st-num">–</span><span class="st-tile__label">likeness</span>';
+  const input = label.querySelector('input');
+  input.addEventListener('change', () => {
+    if (!input.checked || input.disabled) return;
+    state.variant = Number(input.value);
+    ui.variantNo.value = input.value;
+    delete ui.variantNo.dataset.typed;
+    request();
+  });
+  return label;
 }
 function markGallery() {
   const shown = cur && cur.code ? cur.code.variant : null;
@@ -647,7 +793,8 @@ function showCode(base) {
   stopSolve();
   const what = { words: 'words', own: 'your logo', photo: 'a photo', blank: 'nothing yet' }[shownKind()] || 'a picture';
   ui.art.setAttribute('aria-label', `QR code for ${code.text}, drawn as ${what}`);
-  ui.meta.textContent = `Version ${code.version}, mask ${code.mask}, error correction ${code.ecl}, ${state.style}${state.bg === 'white' ? '' : `, ${state.bg}`}.`;
+  ui.meta.textContent = `${code.size} modules a side, ${code.ecl === 'M' ? 'sturdy' : 'standard'} error correction, ${state.style}${state.bg === 'white' ? '' : state.bg === 'midnight' ? ', on black' : ', reversed'}.`;
+  ui.meta.title = `Version ${code.version}, mask ${code.mask}, error correction level ${code.ecl}`;
   showBreakable(ui.reads, code.text);
   ui.size.textContent = `${code.size} × ${code.size} modules`;
   if (!$('likeNum')) ui.like.innerHTML = '<span class="st-num" id="likeNum">0</span>, and <span class="st-num"></span> of modules on the picture';
@@ -661,6 +808,7 @@ function showCode(base) {
 
 function variantWords(code, { searching = null } = {}) {
   const pool = state.deep ? `${state.deep.searched.toLocaleString('en-US')} variants` : state.pool === FIRST_POOL ? 'the first twelve' : 'twelve shuffled';
+  if (cur && cur.kept && !searching) return `Variant ${code.variant}, kept as you used it`;
   if (cur && cur.adopted && !searching) return `Variant ${code.variant}, found in the background: it looks more like the picture and passes every scan test`;
   if (cur && cur.stayed && !searching) return `Variant ${code.variant}, still the best-looking of ${pool}`;
   if (searching) return `Variant ${code.variant}, the best so far: ${searching.tried.toLocaleString('en-US')} of ${searching.of.toLocaleString('en-US')} drawn`;
@@ -676,29 +824,44 @@ function onCode(m) {
   clearTimeout(codeTimer);
   codeTimer = setTimeout(showHeldCode, Math.max(0, 350 - (performance.now() - codeShownAt)));
 }
+// Its scene is got ready first (a molten one in the scene worker); only the latest code asked for is shown.
+let heldToken = 0, heldShowing = Promise.resolve();
 function showHeldCode() {
   clearTimeout(codeTimer);
   const m = heldCode;
   heldCode = null;
-  if (!m || !cur || m.id !== cur.id) return;
+  if (!m || !cur || m.id !== cur.id) return heldShowing;
   codeShownAt = performance.now();
-  showCode(m.code);
-  const searching = m.of > 1 ? { tried: m.tried, of: m.of } : null;
-  ui.variantLine.textContent = variantWords(m.code, { searching });
-  setChip('info', searching ? 'Searching variants' : 'Drawing', true);
+  const token = ++heldToken;
+  heldShowing = sceneFor(m.code, { frame: true }).then(() => {
+    if (token !== heldToken || !cur || m.id !== cur.id) return;
+    showCode(m.code);
+    const searching = m.of > 1 ? { tried: m.tried, of: m.of } : null;
+    ui.variantLine.textContent = variantWords(m.code, { searching });
+    setChip('info', searching ? 'Searching variants' : 'Drawing', true);
+  });
+  return heldShowing;
 }
 function onProgress(m) {
   if (m.quiet) {                                                 // the background search, in the gallery's note
-    ui.galleryMeta.textContent = `Looking further in the background: ${m.tried.toLocaleString('en-US')} of ${m.of.toLocaleString('en-US')} variants drawn. One that looks more like the picture melts in once it passes every scan test.`;
+    if (cur && cur.betterReady) return;                           // the offer stays in the note
+    ui.galleryMeta.textContent = `Looking further in the background: ${m.tried.toLocaleString('en-US')} of ${m.of.toLocaleString('en-US')} variants drawn. `
+      + (cur && cur.engaged ? 'One that looks more like the picture and passes every scan test is offered; the code on screen stays.' : 'One that looks more like the picture melts in once it passes every scan test.');
     return;
   }
   if (cur.code) ui.variantLine.textContent = variantWords(cur.code, { searching: m });
 }
-function onDone(m) {
-  showHeldCode();
+async function onDone(m) {
+  await showHeldCode();
+  if (!cur || m.id !== cur.id || !cur.code) return;
   cur.ranked = m.ranked;
   if (m.deep) {
     // the search is done: its twelve best are the pool from now on (the worker keeps them), and the gallery
+    const was = state.pool;
+    if (cur.shuffled && was && was.length) {
+      const joined = m.deep.top.filter((v) => !was.includes(v)).length;
+      if (joined) toast(`Shuffle drew twelve more: ${joined} of them ${joined === 1 ? 'is' : 'are'} now among the twelve best.`);
+    }
     state.pool = m.deep.top;
     state.deep = { searched: m.deep.searched, next: m.deep.next, key: cur.deepKey };
     cur.gallery = new Map();
@@ -733,12 +896,20 @@ async function onBetter(m) {
     const b = betterNext;
     betterNext = null;
     if (!cur || b.id !== cur.id || !cur.code || cur.busy) break;
-    if (b.code.likeness <= cur.code.likeness) continue;          // not better than the code on screen
-    const id = cur.id;
-    const r = await scanScene(sceneOf(b.code, { frame: true }), b.code.text, { paper: lookNow().paper, invert: inverted(), thumbs: true, stop: () => !cur || cur.id !== id });
-    if (!r || !cur || cur.id !== id) break;
+    const bar = cur.betterReady ? cur.betterReady.code.likeness : cur.code.likeness;
+    if (b.code.likeness <= bar) continue;                        // not better than the code on screen (or offered)
+    const id = cur.id, check = cur.check;
+    const same = () => !!cur && cur.id === id && cur.check === check;   // the same code and the same label
+    const sc = await sceneFor(b.code, { frame: true });
+    if (!same()) break;
+    const r = await scanScene(sc, b.code.text, { paper: lookNow().paper, invert: inverted(), thumbs: true, stop: () => !same() });
+    if (!r || !same()) break;
     if (r.passed === r.total) {
+      // downloaded, copied, scanned or put through ScanLab: that code stays, and the better one waits to be asked for
+      if (cur.engaged) { offerBetter(b.code, r); continue; }
+      cur.check = (cur.check || 0) + 1;                          // a scan still running for the code it replaces is stale
       cur.adopted = true;
+      cur.kept = false;
       cur.fallback = false;
       showCode(b.code);                                          // it melts in
       showRows(r);
@@ -747,6 +918,29 @@ async function onBetter(m) {
   }
   betterBusy = false;
 }
+function hideBetter() { ui.betterReady.hidden = true; if (cur) cur.betterReady = null; }
+function offerBetter(code, res) {
+  cur.betterReady = { code, res, spec: sceneSpec(code, { frame: true }).key };
+  const words = `Variant ${code.variant} looks more like the picture and passes every scan test`;
+  ui.betterReady.hidden = false;
+  ui.betterReady.title = `${words}. The code on screen stays until you choose this one.`;
+  ui.betterReady.setAttribute('aria-label', `Show the better variant: variant ${code.variant}, which looks more like the picture and passes every scan test`);
+  ui.galleryMeta.textContent = `${words}. It waits for you (Show the better variant), so the code you have used stays as it is.`;
+}
+ui.betterReady.addEventListener('click', async () => {
+  if (!cur || !cur.betterReady) return;
+  const { code, res, spec } = cur.betterReady, id = cur.id;
+  hideBetter();
+  await sceneFor(code, { frame: true });                         // a molten one drawn off the page
+  if (!cur || cur.id !== id) return;
+  cur.check = (cur.check || 0) + 1;
+  cur.adopted = true;
+  cur.kept = false;
+  cur.fallback = false;
+  showCode(code);                                                // it melts in
+  if (spec === sceneSpec(code, { frame: true }).key) { showRows(res); finish(res); }
+  else verify({ allowFallback: false });                         // the label changed since it was read: read it again
+});
 function onSearched(m) {
   state.pool = m.deep.top;
   state.deep = { searched: m.deep.searched, next: m.deep.next, key: cur.deepKey };
@@ -797,7 +991,9 @@ async function verify({ allowFallback = false } = {}) {
     for (const cand of cur.ranked) {
       if (cand.variant === cur.base.variant) continue;
       ui.variantLine.textContent = `Variant ${cur.code.variant} failed a scan test; trying variant ${cand.variant}`;
-      const r = await run(cand, sceneOf(cand, { frame: true }), false);
+      const sc = await sceneFor(cand, { frame: true });
+      if (stop()) return null;
+      const r = await run(cand, sc, false);
       if (!r) return null;
       if (r.passed > keep.res.passed) keep = { code: cand, res: r };
       if (r.passed === r.total) break;
@@ -815,6 +1011,8 @@ async function verify({ allowFallback = false } = {}) {
     if (res.passed < res.total && cur.look && cur.look.safe && !cur.safe && !cur.tintsAnyway && !state.one && !inverted()) {
       cur.safe = true; cur.fallback = false;
       ui.variantLine.textContent = 'No variant read every way with pale tints; drawing them without';
+      await sceneFor(cur.ranked[0] || cur.base, { frame: true });
+      if (stop()) return;
       showCode(cur.ranked[0] || cur.base);
       redrawThumbs();
       res = await run(cur.code, cur.scene, true);
@@ -868,16 +1066,25 @@ function finish(res) {
   const core = res.results.close.ok && res.results.print.ok;
   ui.variantLine.textContent = variantWords(cur.code);
   ui.scanMeta.textContent = `${res.passed} of ${res.total} read as the link. Six ways a phone's camera sees a code, each read by ZXing${inverted() ? ', which also tries it turned over' : ''}.`;
+  const failed = CONDITIONS.filter((c) => res.results[c.key] && !res.results[c.key].ok).map((c) => c.name.toLowerCase());
+  const list = failed.length > 1 ? `${failed.slice(0, -1).join(', ')} and ${failed[failed.length - 1]}` : failed[0] || '';
+  const tries = [cur.code.version > (cur.plan ? cur.plan.recommended : 99) ? 'a coarser density' : null, state.style !== 'squares' && state.style !== 'liquid' ? 'the Squares or Liquid style' : null,
+    ecl() === 'L' ? 'Sturdy error correction (More options)' : null, 'Shuffle for other variants'].filter(Boolean);
+  const tryWords = tries.length > 1 ? `${tries.slice(0, -1).join(', ')} or ${tries[tries.length - 1]}` : tries[0];
   if (res.passed === res.total) setChip('ok', `Scans, ${res.passed} of ${res.total}`);
-  else if (core) setChip('warn', `Scans, ${res.passed} of ${res.total}`);
-  else {
+  else if (core) {
+    setChip('warn', `Scans, ${res.passed} of ${res.total}`);
+    setBanner('warn', `Scans, but not every way: ${list} failed`, `A phone close up reads it; in those conditions it may not. Try ${tryWords}.`);
+  } else {
     setChip('bad', 'Did not scan');
-    setBanner('bad', 'This code did not read back as the link', 'Try a coarser density, another style, Shuffle for more variants, or a shorter link.');
+    setBanner('bad', `This code did not read back as the link: ${list} failed`, `Try ${tryWords}, or a shorter link.`);
   }
-  if (cur.safe) setBanner('info', 'Drawn without its pale tints', 'With them, no variant read every way: a big pale area of mixed tints looks like noise to a grainy camera. The colours are on the dark modules only.',
+  // the notes below are for a code that reads every way: a failure's own banner comes first
+  const all = res.passed === res.total;
+  if (cur.safe && all) setBanner('info', 'Drawn without its pale tints', 'With them, no variant read every way: a big pale area of mixed tints looks like noise to a grainy camera. The colours are on the dark modules only.',
     { label: 'Use the tints anyway', run: () => { cur.safe = false; cur.tintsAnyway = true; setBanner(null); redrawThumbs(); restyle(); } });
-  if (inverted() && res.passed === res.total) setBanner('info', 'Reversed: test it on a phone', 'ZXing reads a code turned over, and so do most phone cameras; some older reader apps do not. On black gives the same dark look with a code every reader scans.');
-  if (recipeNote) { setBanner(...recipeNote); recipeNote = null; }
+  if (inverted() && all) setBanner('info', 'Reversed: test it on a phone', 'ZXing reads a code turned over, and so do most phone cameras; some older reader apps do not. On black gives the same dark look with a code every reader scans.');
+  if (recipeNote) { if (all) setBanner(...recipeNote); recipeNote = null; }
   cur.busy = false;
   syncPrint();
   setControls(true);
@@ -887,12 +1094,17 @@ function finish(res) {
   syncLabelPrinter();
   if (cur.stayed) toast('None of the twelve more looks more like the picture: the code stays.');
   startBackground();
+  if (cur.keepBetter) { const code = cur.keepBetter; cur.keepBetter = null; onBetter({ id: cur.id, code }); }   // the offer, in the new style
 }
 
 // A frame or a caption: the same code drawn again and read again (the worker is not asked).
-function restyle() {
+let restyleSeq = 0;
+async function restyle() {
   syncUse();
   if (!cur || !cur.code) return;
+  const id = cur.id, n = ++restyleSeq;
+  await sceneFor(cur.base, { frame: true });
+  if (!cur || cur.id !== id || n !== restyleSeq || !cur.code) return;
   showCode(cur.base, { animate: false });
   syncPrint();
   showMockups();
@@ -960,13 +1172,17 @@ function syncUse() {
 }
 function applyUse(k) {
   const s = USES[k].set, set = (name, value) => { const el = document.querySelector(`input[name="${name}"][value="${value}"]`); if (el) el.checked = true; };
-  state.style = s.style; set('style', s.style); ui.styleNote.textContent = STYLE_NOTES[s.style];
-  state.bg = s.bg; set('bg', s.bg);
-  state.one = s.one;
-  set('ecl', s.ecl);
-  state.frame = s.frame; set('frame', s.frame); ui.captionBox.hidden = s.frame !== 'band';
+  // a place sets what makes it (its match); the style and background of a screen or a tag stay yours
+  const sets = new Set(USES[k].match.concat(USES[k].match.includes('style') ? ['bg'] : []));
+  const changed = [];
+  if (sets.has('style') && state.style !== s.style) { state.style = s.style; set('style', s.style); ui.styleNote.textContent = STYLE_NOTES[s.style]; changed.push(`${s.style} modules`); }
+  if (sets.has('bg') && state.bg !== s.bg) { state.bg = s.bg; set('bg', s.bg); changed.push('a white background'); }
+  if (state.one !== s.one) { state.one = s.one; changed.push(s.one ? 'one colour' : 'full colour'); }
+  if (ecl() !== s.ecl) { set('ecl', s.ecl); changed.push(s.ecl === 'M' ? 'sturdy error correction' : 'standard error correction'); }
+  if (state.frame !== s.frame) { state.frame = s.frame; set('frame', s.frame); ui.captionBox.hidden = s.frame !== 'band'; changed.push(s.frame === 'band' ? 'a band with a caption' : 'no band'); }
   syncToggles();
   request();
+  if (changed.length) ui.useNote.textContent = `Set for it: ${changed.join(', ')}. ${USES[k].note}`;
 }
 for (const r of document.querySelectorAll('input[name="use"]')) r.addEventListener('change', () => { if (r.checked) applyUse(r.value); });
 ui.useGo.addEventListener('click', () => {
@@ -1000,8 +1216,19 @@ function placePeek() {
     const a = f.getBoundingClientRect(), b = ui.peek.getBoundingClientRect();
     return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
   };
-  if (covers()) { ui.peek.classList.add('qr-peek--left'); if (covers()) ui.peek.hidden = true; }
+  // a control under it (a tile, a button, a field) would take a tap meant for it: it moves left, or goes
+  const under = () => {
+    const r = ui.peek.getBoundingClientRect();
+    for (const [x, y] of [[r.left + 6, r.top + 6], [r.right - 6, r.top + 6], [r.left + 6, r.bottom - 6], [r.right - 6, r.bottom - 6], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]]) {
+      const el = document.elementsFromPoint(x, y).find((e) => !ui.peek.contains(e) && e !== ui.peek);
+      if (el && el.closest('button, a[href], input, select, textarea, summary, .st-tile, .st-drop, [role="button"], .st-seg__row label')) return true;
+    }
+    return false;
+  };
+  if (covers() || under()) { ui.peek.classList.add('qr-peek--left'); if (covers() || under()) ui.peek.hidden = true; }
 }
+let peekIdle = 0;
+addEventListener('scroll', () => { clearTimeout(peekIdle); peekIdle = setTimeout(() => { if (!artSeen) placePeek(); }, 140); }, { passive: true });
 // the code is out of sight once less than a quarter of it is left at the top of the window (read on
 // scroll, once a frame: a jump straight past it crosses no threshold an observer would see)
 let peekFrame = 0;
@@ -1023,7 +1250,12 @@ ui.peek.addEventListener('click', () => {
 });
 
 // A style, a fill or a background draws the same modules again: the worker's cache answers at once.
-function newRequestKeepingCode() { request(); }
+// A code already in use (downloaded, copied, tested) stays the same code in its new style; an offer of a better
+// one is made again for the new style. Otherwise the best-looking is drawn in it.
+function newRequestKeepingCode() {
+  const keep = cur && cur.engaged && cur.code && state.variant === 'best' ? { variant: cur.code.variant, better: cur.betterReady ? cur.betterReady.code : null } : null;
+  request({ keep });
+}
 function syncToggles() {
   ui.solid.setAttribute('aria-pressed', String(solidOn() && !state.one));
   ui.solid.disabled = state.one;                                  // one colour has no tints
@@ -1040,10 +1272,10 @@ ui.shuffle.addEventListener('click', () => {
   request({ deep: { more, seen: state.deep ? state.deep.searched : state.pool.length, next: state.deep ? state.deep.next : SETTINGS.variants } });
 });
 ui.best.addEventListener('click', () => {
-  state.deep = null;
-  state.pool = FIRST_POOL;
-  state.variant = 'best';
+  state.variant = 'best';                                         // the pool is already the twelve best drawn so far
   ui.variantNo.value = '';
+  delete ui.variantNo.dataset.typed;
+  fieldError(ui.variantNo, null);
   request();
 });
 // Keep looking: the next DEEP variants, after those already searched; the twelve best of all of them.
@@ -1103,7 +1335,8 @@ ui.variantNo.addEventListener('input', () => {
   clearTimeout(variantTimer);
   variantTimer = setTimeout(() => {
     const t = ui.variantNo.value.trim();
-    if (t && !/^\d{1,9}$/.test(t)) return;
+    if (t && !/^\d{1,9}$/.test(t)) { fieldError(ui.variantNo, 'A variant number is a whole number: 0, 1, 2 and on (empty for the best-looking).'); return; }
+    fieldError(ui.variantNo, null);
     state.variant = t ? Number(t) : 'best';
     ui.variantNo.dataset.typed = t;
     request();
@@ -1116,17 +1349,34 @@ ui.link.addEventListener('input', () => {
   clearTimeout(linkTimer); linkTimer = setTimeout(request, 220);
 });
 let wordsTimer = 0;
-ui.words.addEventListener('input', () => { state.engine = ENGINE; clearTimeout(wordsTimer); wordsTimer = setTimeout(request, 260); });
+const syncWordsCount = () => { const n = ui.words.value.length, max = Number(ui.words.maxLength) || 40; $('wordsCount').textContent = `${n} of ${max} characters${n >= max ? ': the most a code takes' : ''}.`; };
+ui.words.addEventListener('input', () => { syncWordsCount(); state.engine = ENGINE; clearTimeout(wordsTimer); wordsTimer = setTimeout(request, 260); });
 for (const r of document.querySelectorAll('input[name="mode"], input[name="ecl"], input[name="wordColour"]')) r.addEventListener('change', request);
 for (const r of document.querySelectorAll('input[name="pic"]')) r.addEventListener('change', () => { state.engine = ENGINE; state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = ''; syncPicture(); });
 for (const r of document.querySelectorAll('input[name="ink"]')) r.addEventListener('change', () => { if (picKind() === 'own') sendOwn(); else request(); });
 for (const r of document.querySelectorAll('input[name="photoLook"]')) r.addEventListener('change', () => { state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = ''; syncPicture(); });
 // A file chosen or dropped: the picture that uses it is made again.
-$('upFile').addEventListener('change', () => { if (needsImage() || picKind() === 'photo') syncPicture(); });
+$('upFile').addEventListener('change', () => {
+  if (!(needsImage() || picKind() === 'photo')) return;
+  chosen[slot()] = uploadFiles(ui.upload)[0] || null;
+  ui.upload._dropped = null;                                     // the zone holds nothing itself: each kind keeps its own
+  $('upFile').value = '';
+  showChosen();
+  syncPicture();
+});
 
+// Single keys act only while no field, button or link has focus, and can be turned off (More options).
+const KEYS_KEY = 'tessera-keys';
+const keysOn = () => { try { return localStorage.getItem(KEYS_KEY) !== 'off'; } catch { return true; } };
+const keysBox = $('keysOn');
+if (keysBox) {
+  keysBox.checked = keysOn();
+  keysBox.addEventListener('change', () => { try { localStorage.setItem(KEYS_KEY, keysBox.checked ? 'on' : 'off'); } catch { /* kept for this visit only */ } });
+}
 document.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (keysBox ? !keysBox.checked : !keysOn()) return;
+  if (e.target.closest && e.target.closest('input, textarea, select, button, a[href], summary, label, [role="button"], [contenteditable="true"]')) return;
   if (document.querySelector('dialog[open]')) return;
   const k = e.key.toLowerCase();
   if (k === 's' && !ui.shuffle.disabled) { e.preventDefault(); ui.shuffle.click(); }
@@ -1188,22 +1438,28 @@ ui.copy.addEventListener('click', async () => {
   }
 });
 if (!canCopy()) ui.copy.hidden = true;
+// a heavy file's button: marked busy, and the mark painted before the work begins
+const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 ui.pdf.addEventListener('click', () => {
   if (!cur || !cur.code) return;
   remember();
-  const w = printMm();
-  download(new Blob([toPDF(cur.scene, { widthMm: w, title: `QR code for ${cur.code.text}` })], { type: 'application/pdf' }), `${stem()}-${mm(w)}mm.pdf`);
-  toast(`PDF downloaded: the label at ${mm(w)} mm wide. Print it at actual size.`);
+  busy(ui.pdf, async () => {
+    await painted();
+    const w = printMm();
+    download(new Blob([toPDF(cur.scene, { widthMm: w, title: `QR code for ${cur.code.text}` })], { type: 'application/pdf' }), `${stem()}-${mm(w)}mm.pdf`);
+    toast(`PDF downloaded: the label at ${mm(w)} mm wide. Print it at actual size.`);
+  });
 });
-ui.dxf.addEventListener('click', () => {
+ui.dxf.addEventListener('click', () => busy(ui.dxf, async () => {
   if (!cur || !cur.code) return;
+  await painted();
   remember();
   const w = printMm();
   const cut = cur.scene.inner || cur.scene, cutMm = (w * cut.W) / cur.W;
   const kerf = Math.max(0, Math.min(2, Number(String(ui.kerf.value).replace(',', '.')) || 0));
   download(new Blob([toDXF(outlines(cut, { shrink: kerf / 2 / (cutMm / cut.W) }), { W: cut.W, H: cut.H, widthMm: cutMm })], { type: 'application/dxf' }), `${stem()}-${mm(w)}mm${kerf ? `-kerf${Math.round(kerf * 100) / 100}` : ''}.dxf`);
   toast(`DXF downloaded: closed outlines in millimetres, ${mm(w)} mm wide.`);
-});
+}));
 // Label printers: the label size and resolution give whole dots a module; the hint says what comes out.
 // The label is the code without a Midnight surround (one ink, as the DXF).
 for (const l of LABEL_SIZES) { const o = document.createElement('option'); o.value = l.key; o.textContent = l.name; ui.lpSize.append(o); }
@@ -1219,6 +1475,8 @@ function syncLabelPrinter() {
   ui.labelPng.disabled = ui.zpl.disabled = !f.ok || ui.png.disabled;
 }
 ui.lpSize.addEventListener('change', syncLabelPrinter);
+const kerfOk = () => { const t = String(ui.kerf.value).trim().replace(',', '.'); return t === '' || (/^\d*\.?\d+$/.test(t) && Number(t) <= 2); };
+ui.kerf.addEventListener('input', () => fieldError(ui.kerf, kerfOk() ? null : 'The kerf is the beam\'s width in millimetres, from 0 to 2, such as 0.15.'));
 ui.lpDpi.addEventListener('change', syncLabelPrinter);
 const lpFiles = () => labelFiles(lpCut(), lpSize(), Number(ui.lpDpi.value));
 const lpName = () => `${stem()}-${lpSize().file}-${ui.lpDpi.value}dpi`;
@@ -1327,8 +1585,16 @@ async function labWorker() {
   }
   return labWorkerOf;
 }
+function labFailed() {
+  labBusy = false;
+  syncSearchPause();
+  ui.labProgress.hidden = true;
+  ui.labRun.disabled = false;
+  ui.labMeta.textContent = 'ScanLab could not run in this browser just now. Try again, or reload the page.';
+}
 function resetLab() {
   if (labWorkerOf && labSeq) labWorkerOf.postMessage({ type: 'stop', id: labSeq });
+  if (labBusy) { labBusy = false; syncSearchPause(); }
   labFor = 0; labResult = null; labSeq++;
   ui.labTable.hidden = true; ui.labProgress.hidden = true; ui.labRows.textContent = '';
   ui.labMeta.textContent = LAB_INTRO;
@@ -1338,18 +1604,23 @@ const labChip = (n, of) => `st-chip st-chip--${n >= 0.75 * of ? 'ok' : n >= 0.5 
 async function runLab() {
   if (!cur || !cur.code) return;
   resetLab();
+  cur.engaged = true;
+  labBusy = true;
+  syncSearchPause();
   const id = labSeq, code = cur.code, svg = cur.svg, off = (cur.scene.offset || 0) + BORDER;
   labFor = seedOf(svg);
   ui.labRun.disabled = true;
   ui.labProgress.hidden = false;
   ui.labProgress.firstElementChild.style.setProperty('--value', '0%');
   ui.labMeta.textContent = 'ScanLab: drawing the damaged pictures and reading them.';
-  const canvas = await rasterize(svg, cur.W * LAB_PX, cur.H * LAB_PX);
+  let canvas;
+  try { canvas = await rasterize(svg, cur.W * LAB_PX, cur.H * LAB_PX); } catch { labFailed(); return; }
   if (id !== labSeq) return;
   const px = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
   const g = new Uint8ClampedArray(canvas.width * canvas.height);
   for (let i = 0; i < g.length; i++) g[i] = Math.floor((2126 * px[4 * i] + 7152 * px[4 * i + 1] + 722 * px[4 * i + 2] + 5000) / 10000);
-  const lw = await labWorker();
+  let lw;
+  try { lw = await labWorker(); } catch { labFailed(); return; }
   if (id !== labSeq) return;
   lw.postMessage({ type: 'run', id, pic: { g, w: canvas.width, h: canvas.height }, px: LAB_PX,
     area: { x: off * LAB_PX, y: off * LAB_PX, size: code.size * LAB_PX }, expected: code.text, invert: inverted(), codeKey: codeId(code), trials: TRIALS }, [g.buffer]);
@@ -1363,6 +1634,8 @@ function onLab(m) {
     return;
   }
   if (m.type !== 'result') return;
+  labBusy = false;
+  syncSearchPause();
   labResult = { tally: m.tally, examples: m.examples, code: cur.code };
   ui.labProgress.hidden = true;
   ui.labRows.textContent = '';
@@ -1391,8 +1664,10 @@ function onLab(m) {
   }
   ui.labTable.hidden = false;
   const strong = DAMAGE.every((d) => m.tally[d.key].zxing >= 0.75 * m.tally[d.key].trials);
+  const jWeak = DAMAGE.filter((d) => m.tally[d.key].jsqr < 0.5 * m.tally[d.key].trials).map((d) => d.name.toLowerCase());
   ui.labMeta.textContent = `ScanLab: ${z} of ${all} damaged pictures read by ZXing, ${j} by jsQR. `
-    + (strong ? 'It reads through every kind of damage.' : `${weakest.name} is where it struggles most${ecl() === 'L' ? '; Sturdy (level M) under More options holds up better' : ''}.`);
+    + (strong ? 'ZXing reads through every kind of damage' : `${weakest.name} is where ZXing struggles most${ecl() === 'L' ? '; Sturdy (level M) under More options holds up better' : ''}`)
+    + (jWeak.length ? `; jsQR, a simpler reader, struggles with ${jWeak.join(' and ')}.` : '.');
   ui.labRun.disabled = false;
   ui.labReport.disabled = false;
 }
@@ -1513,7 +1788,7 @@ function recipeOf() {
   if (kind === 'photo') p.set('pl', photoLook());
   p.set('d', state.density === 'auto' ? 'auto' : String(state.density));
   // the best of the first twelve says so; any other code (shuffled, chosen, a fall-back) by its number
-  p.set('v', state.variant === 'best' && state.pool === FIRST_POOL && !cur.fallback && !cur.adopted ? 'best' : String(cur.code.variant));
+  p.set('v', state.variant === 'best' && state.pool === FIRST_POOL && !cur.fallback && !cur.adopted && !cur.kept ? 'best' : String(cur.code.variant));
   p.set('s', state.style);
   if (state.bg !== 'white') p.set('bg', state.bg);
   if (state.one) p.set('o', '1');
@@ -1630,6 +1905,7 @@ function labelOf() {
   return (words || last || host).slice(0, 24);
 }
 async function remember() {
+  if (cur) cur.engaged = true;                                    // this code is in use: the background search only offers
   if (!cur || !cur.code || holdsSecret(cur.text)) return;
   const recipe = recipeOf(), label = labelOf();
   const h = Math.round((96 * cur.H) / cur.W);
@@ -1679,6 +1955,7 @@ function outline(corners) {
   ctx.stroke();
 }
 ui.scanCam.addEventListener('click', () => {
+  if (cur) cur.engaged = true;
   ui.camRead.textContent = '';
   ui.camChip.className = 'st-chip st-chip--info';
   ui.camChip.textContent = 'Starting the camera';
@@ -1719,6 +1996,13 @@ initBatch({
     textColor: WORD_COLOURS[radio('wordColour')], ink: inkColour(),
   }),
   styleLook: (look) => { const l = inverted() ? midnight(look) : look; return state.one ? oneColour(l) : l; },
+  // a batch code's scene: molten ones in the scene worker, as the page's own
+  buildScene: async (code, look, opts, frame) => {
+    const sc = OFF_PAGE.has(opts.style) ? await offPage(code, look, opts, frame) : null;
+    if (sc) return sc;
+    const inner = scene(code, code.cls, look, opts), label = frame && frame.band ? framed(inner, { caption: frame.caption }) : inner;
+    return frame && frame.ground ? surround(label, { colour: frame.ground }) : label;
+  },
   download, toast,
 });
 
@@ -1731,4 +2015,7 @@ ui.captionBox.hidden = state.frame !== 'band';
 if (ui.sizeSel.value !== 'auto') state.density = Number(ui.sizeSel.value);
 if (/^\d{1,9}$/.test(ui.variantNo.value.trim())) { state.variant = Number(ui.variantNo.value.trim()); ui.variantNo.dataset.typed = ui.variantNo.value.trim(); }
 drawRecent();
+clearGallery({ quiet: true });                    // the page's twelve places, made live (the same size: nothing moves)
+syncSearchPause();                                // opened in a background tab: the worker waits until it is seen
+syncWordsCount();
 if (!applyRecipe(location.hash)) syncPicture();   // a recipe in the address, else the form; draws the first code

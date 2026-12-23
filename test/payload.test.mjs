@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildPayload, readPayload, payloadName, holdsSecret } from '../src/core/payload.js';
+import { buildPayload, readPayload, payloadName, holdsSecret, fieldProblems } from '../src/core/payload.js';
 import { makeCode, fileStem } from '../src/core/code.js';
 import { readBarcodes, prepareZXingModule } from 'zxing-wasm/reader';
 
@@ -51,4 +51,19 @@ test('a contact card: vCard 3.0, escaped, and a code that reads back as exactly 
     for (let dy = 0; dy < px; dy++) for (let dx = 0; dx < px; dx++) { const o = (((y + 4) * px + dy) * W + (x + 4) * px + dx) * 4; data[o] = data[o + 1] = data[o + 2] = 0; }
   const r = await readBarcodes({ data, width: W, height: W, colorSpace: 'srgb' }, { formats: ['QRCode'], tryHarder: true });
   assert.equal(r[0]?.text, card);
+});
+
+test('a form says what is wrong with what was typed, and draws nothing wrong', () => {
+  assert.deepEqual(Object.keys(fieldProblems('phone', { number: 'call me maybe' })), ['number']);
+  assert.deepEqual(Object.keys(fieldProblems('phone', { number: '555-CALL' })), ['number'], 'letters are not dialled');
+  assert.equal(buildPayload('phone', { number: '555-CALL' }), '', 'a number with letters is not drawn as part of it');
+  assert.deepEqual(fieldProblems('phone', { number: '+1 (555) 555-0100' }), {});
+  assert.deepEqual(fieldProblems('phone', { number: '' }), {}, 'an empty field is waited for, not wrong');
+  assert.deepEqual(Object.keys(fieldProblems('email', { to: 'not-an-email' })), ['to']);
+  assert.equal(buildPayload('email', { to: 'not-an-email' }), '');
+  assert.deepEqual(fieldProblems('email', { to: 'name@example.com' }), {});
+  assert.deepEqual(Object.keys(fieldProblems('location', { lat: '999', lon: 'abc' })).sort(), ['lat', 'lon']);
+  assert.deepEqual(Object.keys(fieldProblems('location', { lat: '38,2895', lon: '-122.458' })), ['lat'], 'a comma for the decimals');
+  assert.deepEqual(fieldProblems('location', { lat: '38.2895', lon: '-122.4580' }), {});
+  assert.deepEqual(Object.keys(fieldProblems('contact', { first: 'A', tel: 'x', email: 'y' })).sort(), ['email', 'tel']);
 });

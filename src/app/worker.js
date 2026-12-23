@@ -31,7 +31,10 @@ const photos = new Map();
 const BLANK = { baseFor: (n) => ({ n, dark: new Uint8Array(n * n), cls: new Uint8Array(n * n), prio: new Float64Array(n * n) }) };
 const plainLook = (ink) => ({ colors: [null], ink, ring: ink, pupils: [ink, ink, ink], paper: '#FFFFFF' });
 const cache = new Map();                                          // picture key -> Map(`${v}|${k}` -> code)
-const tick = () => new Promise((r) => setTimeout(r, 0));
+// Between codes the worker yields; while the page is hidden (or ScanLab wants the processor) it waits there
+// instead, so a search in a background tab costs nothing until the page is seen again.
+let paused = false, resumeWaiters = [];
+const tick = () => new Promise((r) => setTimeout(r, 0)).then(() => (paused ? new Promise((r) => resumeWaiters.push(r)) : undefined));
 const post = (m) => self.postMessage(m);
 const trim = (map, max) => { while (map.size > max) map.delete(map.keys().next().value); };
 const summary = (c) => c && ({
@@ -80,6 +83,9 @@ function pictureFor(spec, engine = ENGINE) {
 
 self.onmessage = async (e) => {
   const m = e.data;
+  if (m.type === 'pause') { paused = true; return; }
+  if (m.type === 'resume') { paused = false; const w = resumeWaiters; resumeWaiters = []; for (const r of w) r(); return; }
+  if (m.type === 'cancel') { latest = null; return; }        // no code on the page: any search stops
   if (m.type === 'photo') {
     photo = { pixels: m.pixels || null, id: photo.id + 1 };
     photos.clear();

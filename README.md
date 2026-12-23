@@ -22,10 +22,15 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
 - **Logo**: an image of your own, its colours kept for the logo and the rest in the chosen ink.
 - **What it opens**: a web address, Wi-Fi, a phone number, an email, a text message, a place on a map or
   a contact card. The link check flags links others cannot open.
-- **Look**: Liquid, Molten, Circuit, Dots, Squares; White, On black, Reversed; Solid shapes; One colour.
-  Where it goes sets a starting point for a screen, a tag, an engraved plate or a label printer.
+- **Style**: Liquid, Molten, Circuit, Dots, Squares; White, On black, Reversed; Solid shapes; One colour.
+  Where it goes sets a starting point for a screen, a tag, an engraved plate or a label printer (a screen
+  or a tag keeps your style; the note says what a place changed). Molten scenes are drawn in a worker of
+  their own, so the page stays free while their outlines are traced.
 - **Twelve variants** of every code, ranked by likeness. Shuffle draws twelve more; Keep looking draws 300
-  more at a time and keeps the twelve best.
+  more at a time and keeps the twelve best; Best goes back to the best-looking of all drawn so far. A
+  background search goes on to 1,000 variants and swaps in a better one that passes every test, until you
+  use the code (download, copy, ScanLab, the camera): from then on a better one is offered, not swapped in.
+  The search waits while the page is hidden and while ScanLab runs.
 - **Scan test**: six simulated cameras, each read by ZXing. The control strip under the code fills in as
   each reads: cyan for a read, magenta for a miss. If the best variant fails one, the next best that
   passes all six is shown. **ScanLab** runs 120 damaged pictures through ZXing and jsQR, and prints a
@@ -81,11 +86,11 @@ dialogs) is in `src/ui/kit.js`.
 
 ```sh
 npm install
-npm test            # 55 tests: the engine, photos (determinism, colours, grain, read-back through
+npm test            # 60 tests: the engine, photos (determinism, colours, grain, read-back through
                     # simulated grain), exports, batch, link check, payloads, ScanLab, labels
 npm run build       # dist/ (the web app) and dist/single/tessera.html (one offline file)
 PLAYWRIGHT=<path to a playwright package> npm run e2e   # if playwright is not installed here
-                    # Chromium, 14 steps: the photo code is byte for byte what Node draws from the same
+                    # Chromium, 17 steps: the photo code is byte for byte what Node draws from the same
                     # pixels; the safe look; words, a logo, styles, the recipe, the PNG, a batch, ScanLab
                     # and the report, the single file from disk, a phone's layout
 ```

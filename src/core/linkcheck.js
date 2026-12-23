@@ -49,6 +49,17 @@ export function checkLink(raw) {
     issues.push({ level: 'warn', id: 'email', title: 'An email address', body: 'As it stands a phone shows it as text. To start an email to it, the code needs mailto: in front:', fix: 'mailto:' + t });
     return { issues, clean: t };
   }
+  // A misspelt scheme (htps://, http//, https:/): a phone takes the whole thing for text and opens nothing.
+  const sch = t.match(/^([a-z]+)(:?)(\/*)([^/].*)$/i);
+  if (sch && sch[3].length >= 1) {
+    const [, name, colon, slashes, rest] = sch, exact = /^https?$/i.test(name);
+    const near = /^h{0,2}t{1,3}p{1,2}s{0,2}$/i.test(name) && name.length >= 2;
+    if (near && (!exact || colon !== ':' || slashes.length !== 2)) {
+      const fix = `${/s/i.test(name) || !exact ? 'https' : 'http'}://${rest}`;
+      issues.push({ level: 'bad', id: 'scheme', title: `The address starts with "${name}${colon}${slashes}"`, body: 'A phone takes it for text, not a link, and opens nothing. Written the usual way:', fix });
+      return { issues, clean: fix };
+    }
+  }
   const link = normaliseLink(t);
   let url = null;
   try { url = /^[a-z][a-z0-9+.-]*:\/\//i.test(link) ? new URL(link) : null; } catch { url = null; }

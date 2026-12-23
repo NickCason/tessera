@@ -190,9 +190,9 @@ await step('every style, On black and Reversed scan 6 of 6', async () => {
     await until(page, (s) => document.querySelector('#codeMeta').textContent.endsWith(`, ${s}.`), s);
   }
   await pick(page, 'bg', 'midnight');
-  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', midnight.'));
+  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', on black.'));
   await pick(page, 'bg', 'inverted');
-  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', inverted.'));
+  await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', reversed.'));
   await pick(page, 'bg', 'white');
   await until(page, () => document.querySelector('#codeMeta').textContent.endsWith(', squares.'));
 });

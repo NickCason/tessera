@@ -43,3 +43,13 @@ test('what is already right, and payloads that are not web addresses, pass untou
   }
   assert.equal(checkLink('https://www.example.org/a?b=1').clean, 'https://www.example.org/a?b=1');
 });
+
+test('a misspelt scheme is caught and mended', () => {
+  for (const [typed, fix] of [['htps://example.com/a', 'https://example.com/a'], ['https//example.com', 'https://example.com'], ['https:/example.com', 'https://example.com'],
+    ['hhttps://example.com', 'https://example.com'], ['ttps://example.com', 'https://example.com'], ['http//example.com/x', 'http://example.com/x']]) {
+    const r = checkLink(typed);
+    assert.equal(r.issues[0] && r.issues[0].id, 'scheme', typed);
+    assert.equal(r.issues[0].fix, fix, typed);
+  }
+  for (const fine of ['https://example.com', 'http://example.com', 'ftp://example.com/f', 'example.com/a', 'www.example.com']) assert.ok(!ids(fine).some((i) => i.endsWith(':scheme')), fine);
+});

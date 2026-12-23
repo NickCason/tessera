@@ -84,15 +84,28 @@ h1, h2, h3 { margin: 0; font-weight: 760; font-stretch: 85%; line-height: 1.15; 
 }
 @media (max-width: 899px) {
   .ts-main { padding: 12px; gap: 12px; }
-  .ts-top { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stage" "ticket" "check"; gap: 12px; }
+  /* one column: the code, its variants right under it, then the controls and the checks */
+  .ts-top { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stage" "variants" "ticket"; gap: 12px; }
+  .ts-check { display: contents; }
+  .ts-check > .st-sheet:first-child { grid-area: variants; }
   .ts-stage { position: static; }
   .ts-tag { display: none; }
   .ts-title { font-size: 22px; }
 }
 @media (max-width: 560px) {
   .ts-head { gap: 8px; padding: 0 12px; }
-  .ts-head__actions .st-btn__label { display: none; }
+  .ts-brand { gap: 8px; }
+  .ts-title { font-size: 20px; }
+  /* the copy buttons by their icons (their names still said to a screen reader); SVG and PNG by their words */
+  #copyRecipe .st-btn__label, #copyPng .st-btn__label, .ts-head .ts-wide-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  #dlSvg .st-i, #dlPng .st-i { display: none; }
+  .ts-head__actions { gap: 6px; }
+  .ts-head__actions .st-btn { padding: 0 10px; }
   .ts-brand svg { width: 26px; height: 26px; }
+  /* the variants as a row to swipe through, under the code */
+  .st-tiles.qr-gallery-tiles { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 92px; overflow-x: auto; overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity; padding-bottom: 6px; }      /* a fourth tile shows at the edge: the row goes on */
+  .qr-gallery-tiles .st-tile { scroll-snap-align: start; }
 }
 
 /* ------------------------------------------------------------------ paper: every panel */
@@ -106,6 +119,7 @@ h1, h2, h3 { margin: 0; font-weight: 760; font-stretch: 85%; line-height: 1.15; 
 .st-meta { color: var(--ink-2); font-size: 13.5px; line-height: 1.4; max-width: 62ch; }
 .st-stack { display: grid; gap: 12px; min-width: 0; }
 .st-pair { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5em), 1fr)); }
+.st-pair--wide { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5em), 1fr)); }
 .st-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
 .st-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
@@ -114,6 +128,9 @@ h1, h2, h3 { margin: 0; font-weight: 760; font-stretch: 85%; line-height: 1.15; 
 .st-field__label, legend.st-legend, .st-legend { font-size: 13.5px; font-weight: 680; font-stretch: 85%; color: var(--key); padding: 0; }
 .st-optional { color: var(--ink-3); font-weight: 500; }
 .st-field__hint { font-size: 13px; color: var(--ink-2); line-height: 1.4; }
+/* a field's own error, under it, and the field outlined in the live colour */
+.st-field__error { font-size: 13px; font-weight: 640; font-stretch: 88%; color: var(--magenta-deep); line-height: 1.4; }
+input[type][aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--magenta); }
 input[type="text"], input[type="tel"], input[type="email"], input[type="number"], select, textarea {
   font: 500 15px/1.3 var(--font); font-stretch: 100%; color: var(--key); background: var(--paper);
   border: 2px solid var(--key); border-radius: 0; min-height: 44px; padding: 9px 11px; width: 100%; min-width: 0; }
@@ -211,6 +228,7 @@ fieldset > legend { margin-bottom: 8px; }
   box-shadow: 0 1px 0 #9BA2A9, 0 18px 40px -24px rgba(25, 32, 40, 0.55); }
 .ts-proof__head { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .ts-proof__meta { font-size: 13px; color: var(--ink-2); font-stretch: 85%; min-width: 0; }
+@media (max-width: 560px) { .ts-proof__meta { min-height: calc(2 * 1.45em); } }   /* room for its second line from the start */
 /* registration targets on the sheet's four edges, as the press prints them */
 .ts-reg { position: absolute; width: 22px; height: 22px; color: var(--key); }
 .ts-reg--t { top: 10px; left: 50%; margin-left: -11px; }
@@ -249,7 +267,7 @@ fieldset > legend { margin-bottom: 8px; }
 @keyframes qr-sweep { from { transform: translateY(calc(-100% + 3px)); } to { transform: translateY(0); } }
 
 /* the control strip: one patch for each way a camera sees the code, filled as each is read */
-.ts-strip { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.ts-strip { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: center; min-height: 30px; }   /* its patches come with the script */
 .ts-patch { width: 30px; height: 30px; border: 1.5px solid var(--key); background: var(--paper); display: grid; place-items: center; position: relative; }
 .ts-patch svg { width: 16px; height: 16px; display: none; color: var(--paper); }
 .ts-patch.is-run { background: var(--yellow); }
@@ -257,8 +275,12 @@ fieldset > legend { margin-bottom: 8px; }
 .ts-patch.is-ok svg.is-ok, .ts-patch.is-bad svg.is-bad { display: block; }
 .ts-patch.is-bad { background: var(--magenta); border-color: var(--magenta); }
 .ts-strip__label { font-size: 13.5px; font-weight: 700; font-stretch: 85%; margin-left: 8px; }
-.ts-slug { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 12.5px; color: var(--ink-3); font-stretch: 85%;
-  border-top: 1px solid var(--hair); padding-top: 10px; }
+.ts-slug { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-content: flex-start; gap: 4px 16px; font-size: 12.5px; color: var(--ink-3); font-stretch: 85%;
+  border-top: 1px solid var(--hair); padding-top: 10px; min-height: calc(2 * 1.45em + 14px); }    /* two lines' room: a longer line moves nothing */
+/* the banner on the proof, under its head: seen with the code. While it shows, the code is drawn a little
+   smaller, so the whole proof still fits the window */
+.ts-proof > #banner { width: 100%; }
+.ts-proof:has(> #banner:not([hidden])) .ts-plate { width: min(100%, 600px, calc(100svh - var(--head-h) - 400px)); }
 .ts-slug b { color: var(--key); font-weight: 680; }
 
 .ts-tools { display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: center; }
@@ -299,6 +321,7 @@ fieldset > legend { margin-bottom: 8px; }
 .st-drop:has(input:focus-visible) { outline: 3px solid var(--key); outline-offset: 2px; }
 .st-drop__lead { font-weight: 700; font-stretch: 88%; display: flex; gap: 8px; align-items: center; }
 .st-drop__files { font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.st-drop__files.is-error { color: var(--magenta-deep); font-weight: 640; }
 
 /* swatches: the inks you can print with */
 .st-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -348,5 +371,23 @@ fieldset > legend { margin-bottom: 8px; }
   background: var(--paper); border: 2px solid var(--key); }
 .qr-peek--left { right: auto; left: 16px; }
 .qr-peek img { display: block; width: 100%; height: auto; }
-@media (max-width: 40em) { .qr-peek { width: 6rem; } }
+@media (max-width: 40em) { .qr-peek { width: 5rem; padding: 6px; } }
 .qr-piece { white-space: nowrap; }
+/* the batch's code cell keeps its size before its picture comes, and its columns keep their widths while each
+   row's status changes (Waiting, Scan testing, 6 of 6): nothing slides as a batch runs */
+.qr-seen--slot { visibility: hidden; }
+#batchProgressBox .st-table { table-layout: fixed; }
+#batchProgressBox .st-table th:nth-child(1) { width: 24%; }
+#batchProgressBox .st-table th:nth-child(3) { width: 96px; }
+#batchProgressBox .st-table th:nth-child(4) { width: 8.5em; }
+#batchProgressBox .st-table td { overflow-wrap: anywhere; }
+
+/* a finger, not a pointer: every control at least 44 px to tap */
+@media (pointer: coarse) {
+  .st-btn, .st-btn--small, .st-btn--quiet { min-height: 44px; }
+  .st-seg__row label span { min-height: 44px; padding-top: 11px; padding-bottom: 11px; }
+  .st-check, .st-radio { padding: 6px 0; }
+  .st-check input, .st-radio input { width: 24px; height: 24px; }
+  .st-details summary { min-height: 44px; }
+  .ts-foot a, .ts-notes a { display: inline-block; padding: 12px 0; }
+}

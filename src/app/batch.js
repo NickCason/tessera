@@ -3,22 +3,22 @@
 // else the one that passes most) and packed into a ZIP: the files for each code, a sheet of labels
 // with crop marks, and an index (codes.csv). The rows are ranked in a worker of their own, so the page
 // stays free while a batch runs.
-import { zipSync } from 'fflate';
-import { scene, toSVG } from '../core/render.js';
-import { framed, surround } from '../core/frame.js';
+import { zip as zipAsync, zipSync } from 'fflate';
+import { toSVG } from '../core/render.js';
 import { toPDF, sheetPDF, SHEETS, STOCK, stockFrom, stockSheetPDF } from '../core/pdf.js';
 import { outlines, toDXF } from '../core/outline.js';
 import { codeId, printCm, NIGHT, SETTINGS } from '../core/code.js';
 import { parseRows, fileNames, manifestCSV, textOutline, MAX_ROWS } from '../core/batch.js';
 import { checkLink } from '../core/linkcheck.js';
-import { scanTest } from './scantest.js';
+import { scanScene } from './scantest.js';
 import { rasterize } from './check.js';
 
 const $ = (id) => document.getElementById(id);
 const NB = String.fromCharCode(160);             // a no-break space: a number keeps its unit
 const FIRST_POOL = Array.from({ length: SETTINGS.variants }, (_, k) => k);
 
-// env: { newWorker(), prime(worker), pictureSpec(), settings(), styleLook(look), download(blob, name), toast(text) }
+// env: { newWorker(), prime(worker), pictureSpec(), settings(), styleLook(look), buildScene(code, look, opts, frame),
+//        download(blob, name), toast(text) }
 // prime(worker) hands a new worker the page's photo or logo, so "The picture above" draws the same picture.
 // settings(): { style, bg ('white', 'midnight', 'inverted'), one, solid(kind), frame, caption, printMm ('min' or mm), ecl, mode }
 export function initBatch(env) {
@@ -52,9 +52,13 @@ export function initBatch(env) {
   function recount() {
     parsed = parseRows(ui.rows.value);
     const n = parsed.rows.length, k = parsed.skipped.length;
-    const first = parsed.skipped[0];
+    // the rows left out, each reason once with its lines (the first few of them)
+    const why = new Map();
+    for (const x of parsed.skipped) { if (!why.has(x.why)) why.set(x.why, []); why.get(x.why).push(x.line); }
+    const lines = (l) => (l.length === 1 ? `line ${l[0]}` : `lines ${l.slice(0, 6).join(', ')}${l.length > 6 ? ` and ${l.length - 6} more` : ''}`);
+    const out = [...why].map(([w, l]) => `${lines(l)}: ${w}`).join('; ');
     ui.count.textContent = !n && !k ? 'No rows yet.'
-      : `${n} ${n === 1 ? 'code' : 'codes'}${k ? `; ${k} ${k === 1 ? 'row' : 'rows'} left out (line ${first.line}: ${first.why})` : ''}.`;
+      : `${n} ${n === 1 ? 'code' : 'codes'}${k ? `; ${k} ${k === 1 ? 'row' : 'rows'} left out (${out})` : ''}.`;
     ui.make.disabled = running || !n;
   }
   let timer = 0;
@@ -63,8 +67,20 @@ export function initBatch(env) {
   ui.file.addEventListener('change', async () => {
     const f = ui.file.files[0];
     if (!f) return;
-    ui.rows.value = (await f.text()).replace(/^\uFEFF/, '');
     ui.file.value = '';
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    // a picture, a spreadsheet's own file or anything else that isn't text: control bytes give it away
+    let odd = 0;
+    for (let i = 0; i < Math.min(bytes.length, 20000); i++) { const b = bytes[i]; if (b === 0 || (b < 32 && b !== 9 && b !== 10 && b !== 13 && b !== 12)) odd++; }
+    if (odd > 2) {
+      ui.count.textContent = `${f.name} is not a text file. Save the sheet as CSV (or copy its rows) and try again.`;
+      env.toast('That file is not text: choose a CSV or TSV.');
+      return;
+    }
+    // UTF-8 if it is (a BOM or not); else Windows-1252, what Excel's plain "CSV (Comma delimited)" writes
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { text = new TextDecoder('windows-1252').decode(bytes); }
+    ui.rows.value = text.replace(/^\uFEFF/, '');
     recount();
   });
   ui.stop.addEventListener('click', () => { stopped = true; ui.stop.disabled = true; });
@@ -96,7 +112,7 @@ export function initBatch(env) {
       link.append(document.createElement('br'), note);
     }
     const code = document.createElement('td');
-    const img = document.createElement('img'); img.className = 'qr-seen'; img.alt = ''; img.hidden = true; code.append(img);
+    const img = document.createElement('img'); img.className = 'qr-seen qr-seen--slot'; img.alt = ''; img.width = 64; img.height = 64; code.append(img);
     const res = document.createElement('td');
     const chip = document.createElement('span'); chip.className = 'st-chip'; chip.textContent = 'Waiting'; res.append(chip);
     tr.append(tag, link, code, res);
@@ -153,17 +169,15 @@ export function initBatch(env) {
       const look = env.styleLook(res.look);
       const solid = s.solid(res.kind) && !s.one;
       const caption = captionFrom === 'tag' && r.tag ? r.tag : s.caption;
-      const build = (code) => {
-        const sc = scene(code, code.cls, look, { border: SETTINGS.border, style: s.style, solid });
-        const label = s.frame === 'band' ? framed(sc, { caption }) : sc;
-        return s.bg === 'midnight' ? surround(label, { colour: NIGHT }) : label;
-      };
+      const build = (code) => env.buildScene(code, look, { border: SETTINGS.border, style: s.style, solid },
+        { band: s.frame === 'band', caption, ground: s.bg === 'midnight' ? NIGHT : null });
       setChip(el.chip, 'info', 'Scan testing');
       let best = null;
       for (const cand of res.ranked) {
-        const sc = build(cand);
+        const sc = await build(cand);
         const svg = toSVG(sc, { px: 10, title: `QR code for ${r.link}` });
-        const test = await scanTest(svg, sc.W, cand.text, { H: sc.H, paper: sc.paper, invert: s.bg === 'inverted', stop: () => stopped });
+        // read in the scan worker, as the page's own code is (the same results as the SVG path, off the page)
+        const test = await scanScene(sc, cand.text, { paper: sc.paper, invert: s.bg === 'inverted', stop: () => stopped });
         if (!test) break;
         if (!best || test.passed > best.test.passed) best = { code: cand, sc, svg, test };
         if (test.passed === test.total) break;
@@ -172,7 +186,7 @@ export function initBatch(env) {
       const ok = best.test.passed === best.test.total;
       const core = best.test.results.close.ok && best.test.results.print.ok;
       const png = await pngOf(best.svg, best.sc);
-      el.img.src = png.thumb; el.img.hidden = false; el.img.alt = `Code for ${r.tag || r.link}`;
+      el.img.src = png.thumb; el.img.classList.remove('qr-seen--slot'); el.img.alt = `Code for ${r.tag || r.link}`;
       setChip(el.chip, ok ? 'ok' : core ? 'warn' : 'bad', `${best.test.passed} of ${best.test.total}`);
       made.push({ row: r, name: names[i], ...best, png: png.bytes, check: checks[i].issues.filter((x) => x.level !== 'info').map((x) => x.title).join('; ') });
     }
@@ -197,7 +211,10 @@ export function initBatch(env) {
         tag: m.row.tag, link: m.row.link, file: m.name, id: codeId(m.code), size: m.code.size, variant: m.code.variant,
         likeness: Math.round(m.code.likeness * 100), scan: `${m.test.passed} of ${m.test.total}`, check: m.check,
       })))), { level: 6 }];
-      const zip = zipSync(files, { mtime: new Date('2026-01-01T00:00:00Z') });
+      const zip = await new Promise((res) => {
+        try { zipAsync(files, { mtime: new Date('2026-01-01T00:00:00Z') }, (err, out) => res(err ? zipSync(files, { mtime: new Date('2026-01-01T00:00:00Z') }) : out)); }
+        catch { res(zipSync(files, { mtime: new Date('2026-01-01T00:00:00Z') })); }
+      });
       env.download(new Blob([zip], { type: 'application/zip' }), `tessera-batch-${made.length}.zip`);
       const all = made.filter((m) => m.test.passed === m.test.total).length;
       const look = made.filter((m) => m.check).length;

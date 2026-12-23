@@ -13,6 +13,28 @@ const vUnesc = (s) => String(s).replace(/\\n/gi, '\n').replace(/\\(.)/g, '$1');
 // A phone number as dialled: + and digits only
 const dial = (s) => String(s || '').trim().replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
 
+// What is wrong with what was typed in a form, a sentence for under each field ({} when nothing is). Only
+// what was typed is judged: a needed field left empty just leaves the code waiting for it.
+const PHONE = 'A phone number is digits (with + and the country code for one abroad), such as +1 555 555 0100.';
+const EMAIL = 'An email address has a name, an @ and a domain, such as name@example.com.';
+const phoneBad = (v) => /[^\d+()\-.\s/]/.test(String(v).trim()) || dial(v).replace('+', '').length < 3;
+const emailBad = (v) => !/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(String(v).trim());
+const decimal = (v) => /^[-+]?\d+(\.\d+)?$/.test(String(v).trim());
+export function fieldProblems(kind, f = {}) {
+  const out = {}, has = (k) => String(f[k] || '').trim() !== '';
+  if ((kind === 'phone' || kind === 'sms') && has('number') && phoneBad(f.number)) out.number = PHONE;
+  if (kind === 'email' && has('to') && emailBad(f.to)) out.to = EMAIL;
+  if (kind === 'location') {
+    if (has('lat') && (!decimal(f.lat) || Math.abs(Number(f.lat)) > 90)) out.lat = 'Latitude is a number from -90 to 90, with a full stop for its decimals, such as 38.2895.';
+    if (has('lon') && (!decimal(f.lon) || Math.abs(Number(f.lon)) > 180)) out.lon = 'Longitude is a number from -180 to 180, with a full stop for its decimals, such as -122.4580.';
+  }
+  if (kind === 'contact') {
+    if (has('tel') && phoneBad(f.tel)) out.tel = PHONE;
+    if (has('email') && emailBad(f.email)) out.email = EMAIL;
+  }
+  return out;
+}
+
 // f: the form's fields for that kind. Returns the text the code holds ('' while something needed is missing).
 export function buildPayload(kind, f = {}) {
   if (kind === 'wifi') {
@@ -20,16 +42,16 @@ export function buildPayload(kind, f = {}) {
     const t = f.security === 'nopass' ? 'nopass' : f.security === 'WEP' ? 'WEP' : 'WPA';
     return `WIFI:T:${t};S:${wifiEsc(f.ssid)};${t === 'nopass' ? '' : `P:${wifiEsc(f.password || '')};`}${f.hidden ? 'H:true;' : ''};`;
   }
-  if (kind === 'phone') return dial(f.number) ? `tel:${dial(f.number)}` : '';
+  if (kind === 'phone') return dial(f.number) && !phoneBad(f.number) ? `tel:${dial(f.number)}` : '';
   if (kind === 'email') {
     const to = String(f.to || '').trim();
-    if (!to) return '';
+    if (!to || emailBad(to)) return '';
     const q = [];
     if (String(f.subject || '').trim()) q.push(`subject=${encodeURIComponent(f.subject.trim())}`);
     if (String(f.body || '').trim()) q.push(`body=${encodeURIComponent(f.body.trim())}`);
     return `mailto:${to}${q.length ? '?' + q.join('&') : ''}`;
   }
-  if (kind === 'sms') return dial(f.number) ? `SMSTO:${dial(f.number)}:${String(f.message || '').trim()}` : '';
+  if (kind === 'sms') return dial(f.number) && !phoneBad(f.number) ? `SMSTO:${dial(f.number)}:${String(f.message || '').trim()}` : '';
   if (kind === 'location') {
     const lat = Number(f.lat), lon = Number(f.lon);
     if (!String(f.lat || '').trim() || !String(f.lon || '').trim() || !(Math.abs(lat) <= 90) || !(Math.abs(lon) <= 180)) return '';
@@ -42,8 +64,8 @@ export function buildPayload(kind, f = {}) {
     const lines = ['BEGIN:VCARD', 'VERSION:3.0', `N:${vEsc(last)};${vEsc(first)};;;`, `FN:${vEsc([first, last].filter(Boolean).join(' '))}`];
     if (String(f.org || '').trim()) lines.push(`ORG:${vEsc(f.org.trim())}`);
     if (String(f.title || '').trim()) lines.push(`TITLE:${vEsc(f.title.trim())}`);
-    if (dial(f.tel)) lines.push(`TEL;TYPE=WORK,VOICE:${dial(f.tel)}`);
-    if (String(f.email || '').trim()) lines.push(`EMAIL;TYPE=WORK:${f.email.trim()}`);
+    if (dial(f.tel) && !phoneBad(f.tel)) lines.push(`TEL;TYPE=WORK,VOICE:${dial(f.tel)}`);
+    if (String(f.email || '').trim() && !emailBad(f.email)) lines.push(`EMAIL;TYPE=WORK:${f.email.trim()}`);
     if (String(f.url || '').trim()) lines.push(`URL:${f.url.trim()}`);
     lines.push('END:VCARD');
     return lines.join('\n');

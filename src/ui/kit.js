@@ -49,7 +49,7 @@ export function mount(root = document) {
     const input = z.querySelector('input[type="file"]');
     const name = z.querySelector('.st-drop__files');
     const show = () => { if (name) name.textContent = uploadFiles(z).map((f) => f.name).join(', ') || ''; };
-    input.addEventListener('change', () => { z._dropped = null; show(); });
+    input.addEventListener('change', () => { if (!z._fromDrop) z._dropped = null; show(); });
     z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('is-over'); });
     z.addEventListener('dragleave', () => z.classList.remove('is-over'));
     z.addEventListener('drop', (e) => {
@@ -57,7 +57,8 @@ export function mount(root = document) {
       if (!e.dataTransfer || !e.dataTransfer.files.length) return;
       z._dropped = [...e.dataTransfer.files];
       show();
-      input.dispatchEvent(new Event('change', { bubbles: true }));
+      z._fromDrop = true;                          // the change this sends is the drop's: its files stay
+      try { input.dispatchEvent(new Event('change', { bubbles: true })); } finally { z._fromDrop = false; }
     });
   }
 }

@@ -15,10 +15,11 @@ mkdirSync(dist + 'fonts', { recursive: true });
 mkdirSync(dist + 'single', { recursive: true });
 
 // The workers, as strings the page turns into Blobs: one file, no separate worker to serve.
-// virtual:worker is the solver; virtual:scanlab runs ScanLab's damaged pictures through both readers.
+// virtual:worker is the solver; virtual:scanlab runs ScanLab's damaged pictures through both readers;
+// virtual:scan reads the scan test; virtual:scene draws molten scenes off the page.
 const workerOf = async (file) => (await build({ entryPoints: [at(file)], bundle: true, format: 'iife', minify: !process.env.NOMINIFY,
   write: false, target: 'es2020', legalComments: 'none' })).outputFiles[0].text;
-const workers = { worker: await workerOf('src/app/worker.js'), scanlab: await workerOf('src/app/scanlab-worker.js'), scan: await workerOf('src/app/scan-worker.js') };
+const workers = { worker: await workerOf('src/app/worker.js'), scanlab: await workerOf('src/app/scanlab-worker.js'), scan: await workerOf('src/app/scan-worker.js'), scene: await workerOf('src/app/scene-worker.js') };
 
 let commit = 'uncommitted';
 try { commit = execSync('git rev-parse --short HEAD', { cwd: root }).toString().trim() + (execSync('git status --porcelain', { cwd: root }).toString().trim() ? '+changes' : ''); } catch { /* not a repo */ }
@@ -30,7 +31,7 @@ await build({
   plugins: [{
     name: 'virtual-worker',
     setup(b) {
-      b.onResolve({ filter: /^virtual:(worker|scanlab|scan)$/ }, (a) => ({ path: a.path.slice(8), namespace: 'virtual' }));
+      b.onResolve({ filter: /^virtual:(worker|scanlab|scan|scene)$/ }, (a) => ({ path: a.path.slice(8), namespace: 'virtual' }));
       b.onLoad({ filter: /.*/, namespace: 'virtual' }, (a) => ({ contents: 'export default ' + JSON.stringify(workers[a.path]), loader: 'js' }));
     },
   }],
@@ -77,10 +78,13 @@ let single = readFileSync(dist + 'index.html', 'utf8');
 single = swap(single, '<link rel="icon" href="favicon.svg" type="image/svg+xml">',
   `<link rel="icon" href="data:image/svg+xml;base64,${b64(at('src/ui/favicon.svg'))}" type="image/svg+xml">`);
 single = swap(single, '<link rel="stylesheet" href="press.css">', () => `<style>${css}</style>`);
+// the hosted page's preloads have nothing to fetch in the single file (all of it is inside)
+single = swap(single, '<link rel="preload" href="zxing_reader.wasm" as="fetch" type="application/wasm" crossorigin>\n', '');
+single = swap(single, '<link rel="preload" href="fonts/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>\n', '');
 single = swap(single, 'href="LICENSES.txt"', () => `href="data:text/plain;charset=utf-8,${encodeURIComponent(licences)}" download="LICENSES.txt"`);
 single = swap(single, '<script type="module" src="app.js"></script>',
   () => `<script>globalThis.TESSERA_ZXING_WASM="${b64(dist + 'zxing_reader.wasm')}";</script>\n<script type="module">${appJs}</script>`);
-for (const need of ['href="press.css"', 'src="app.js"', 'href="favicon.svg"', 'url(fonts/']) if (single.includes(need)) throw new Error('single file still links ' + need);
+for (const need of ['href="press.css"', 'src="app.js"', 'href="favicon.svg"', 'url(fonts/', 'rel="preload"']) if (single.includes(need)) throw new Error('single file still links ' + need);
 writeFileSync(dist + 'single/tessera.html', single);
 
 const size = (p) => (statSync(p).size / 1024).toFixed(0) + ' KB';
