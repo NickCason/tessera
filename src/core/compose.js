@@ -9,6 +9,7 @@
 import { FONT } from './glyphs.js';
 import { ENGINE } from './engine.js';
 import { SHAPES, markBox, priorities, MAIN, ACCENT } from './mark.js';
+import { layout, ECL } from './qart.js';
 
 // ---------------------------------------------------------------------------------------------
 // Words: lines of text as polygons, in font units with y down, and the block's size.
@@ -134,6 +135,32 @@ function fit(n, w, h, box) {
   return { s, tx: box[0] * n + (bw - w * s) / 2, ty: box[1] * n + (bh - h * s) / 2 };
 }
 
+// Engine 3: words kept off the modules the code keeps for itself (its alignment squares and timing rows sit
+// on the middle row from 45 modules up, right where centred words fall). The block moves up or down within its
+// box, half a module at a time: the place where the fewest of the letters' modules fall on those, each
+// module away from the middle counting a little against it, so a word only moves when it clears letters.
+function placeClear(n, set, box) {
+  const base = fit(n, set.width, set.height, box);
+  const v = (n - 17) / 4;
+  if (!Number.isInteger(v) || v < 2 || v > 40) return base;
+  const fn = layout(v, ECL.L).isFn;
+  const slack = ((box[3] - box[1]) * n - set.height * base.s) / 2;   // modules free above and below the words
+  const counts = new Uint16Array(n * n);
+  let best = base, bestScore = Infinity;
+  for (let off = 0; off <= slack + 1e-9; off += 0.5) {
+    for (const sign of off ? [-1, 1] : [1]) {
+      const place = { s: base.s, tx: base.tx, ty: base.ty + sign * off };
+      counts.fill(0);
+      fillShape(n, set.contours, place, counts);
+      let hit = 0;
+      for (let p = 0; p < n * n; p++) if (fn[p] && 2 * counts[p] >= Q * Q) hit++;
+      const score = hit + 0.6 * off;
+      if (score < bestScore - 1e-9) { bestScore = score; best = place; }
+    }
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Compositions
 
@@ -187,7 +214,7 @@ export function composePicture(kind, { text = '', textColor, image = null, markL
       const at = { s: place.s, tx: place.tx - box.x * place.s, ty: place.ty - box.y * place.s };
       for (const sh of SHAPES) fillShape(n, sh.polys, at, counts[markCls[sh.cls]]);
     }
-    if (set) fillShape(n, set.contours, fit(n, set.width, set.height, layout.text), counts[textCls]);
+    if (set) fillShape(n, set.contours, engine >= 3 ? placeClear(n, set, layout.text) : fit(n, set.width, set.height, layout.text), counts[textCls]);
     if (layout.image && image) {
       const cov = image.coverIn(n, layout.image);
       for (let p = 0; p < n * n; p++) if (cov.cover[p]) counts[cov.cls[p] ? imageOffset + cov.cls[p] : 0][p] += Math.round(cov.cover[p] * Q * Q);

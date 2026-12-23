@@ -5,4 +5,6 @@
 //   2  words on two or three lines when that sets them bigger; density chosen so the smallest letters
 //      are at least 6 modules tall; images cropped to the logo, thin strokes thickened, density chosen
 //      so the logo reads; mark and image laid out by the image's shape
-export const ENGINE = 2;
+//   3  words moved up or down within their box, when that keeps their letters off the code's alignment
+//      squares and timing rows
+export const ENGINE = 3;

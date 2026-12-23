@@ -367,3 +367,15 @@ test('engine 2: an image is cropped to the logo and thin strokes are thickened s
   assert.ok(Math.min(...cols) <= 2 && Math.max(...cols) >= n - 3, 'the ring spans the code');
   assert.ok(e2pic.legible(n) && Math.abs(e2pic.aspect - 1) < 0.05);
 });
+
+test('engine 3: words move off the alignment squares when a small move clears them; engine 2 keeps them centred', async () => {
+  const { composePicture } = await import('../src/core/compose.js');
+  const { layout, ECL } = await import('../src/core/qart.js');
+  for (const [text, v] of [['HELLO', 8], ['Pinot noir', 8], ['HELLO', 10]]) {
+    const n = 4 * v + 17, fn = layout(v, ECL.L).isFn;
+    const on = (pic) => { const t = pic.baseFor(n); let k = 0; for (let p = 0; p < n * n; p++) if (t.dark[p] && fn[p]) k++; return k; };
+    const e2 = composePicture('words', { text, textColor: MARK_LOOK.ink, markLook: MARK_LOOK, engine: 2 });
+    const e3 = composePicture('words', { text, textColor: MARK_LOOK.ink, markLook: MARK_LOOK, engine: 3 });
+    assert.ok(on(e3) < on(e2), `${text} at version ${v}: ${on(e3)} letter modules on fixed ones with engine 3, ${on(e2)} with engine 2`);
+  }
+});
