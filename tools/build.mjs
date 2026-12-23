@@ -54,6 +54,8 @@ const licences = [
   '5. The method: Russ Cox, "QArt Codes" (2012), research.swtch.com/qart.',
   '6. fflate, Arjun Barrett. MIT licence. Packs the batch ZIP.',
   '7. jsQR, Cosmo Wolfe. Apache License 2.0 (the text under 3). ScanLab\'s second reader.',
+  '8. gifenc, Matt DesLauriers. MIT licence. Writes a living code\'s GIF.',
+  '9. mp4-muxer, Vanilagy. MIT licence. Writes a living code\'s video.',
   '',
   '=== 1. Project Nayuki, QR Code generator library ===', '', readFileSync(at('vendor/licenses/nayuki-qrcodegen-MIT.txt'), 'utf8'),
   '=== 2. zxing-wasm ===', '', readFileSync(at('vendor/licenses/zxing-wasm-MIT.txt'), 'utf8'),
@@ -63,6 +65,8 @@ const licences = [
   '--- Archivo ---', '', readFileSync(at('vendor/licenses/OFL-archivo.txt'), 'utf8'),
   '--- Montserrat ---', '', readFileSync(at('vendor/licenses/OFL-montserrat.txt'), 'utf8'),
   '=== 6. fflate ===', '', readFileSync(at('vendor/licenses/fflate-MIT.txt'), 'utf8'),
+  '=== 8. gifenc ===', '', readFileSync(at('vendor/licenses/gifenc-MIT.txt'), 'utf8'),
+  '=== 9. mp4-muxer ===', '', readFileSync(at('vendor/licenses/mp4-muxer-MIT.txt'), 'utf8'),
 ].join('\n');
 writeFileSync(dist + 'LICENSES.txt', licences);
 

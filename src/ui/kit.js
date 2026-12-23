@@ -27,6 +27,7 @@ const ICONS = {
   check: 'M4 12l5 5L20 6',
   cross: 'M6 6l12 12M18 6L6 18',
   pen: 'M15 4l5 5L9 20H4v-5z',
+  wave: 'M2 9c3.3-4 6.7-4 10 0s6.7 4 10 0M2 16c3.3-4 6.7-4 10 0s6.7 4 10 0',
 };
 export function icon(name, { size = 18 } = {}) {
   const d = ICONS[name] || ICONS.check;

@@ -124,6 +124,7 @@
       </div>
       <div class="st-stack" id="photoBox">
         <div class="st-stack" role="group" aria-labelledby="frameLabel">
+          <span class="st-vh" id="frameSaid" role="status"></span>
           <span class="st-legend" id="frameLabel">The part of the photo the code draws</span>
           <p class="st-field__hint" id="frameHint">Drag it to move the photo. The three squares are the code's corners: keep faces and names clear of them.</p>
           <div class="qr-frame">
@@ -134,10 +135,10 @@
             </div>
           </div>
           <div class="st-ranges">
-            <label class="st-range"><span class="st-field__label">Zoom</span><output id="frZoomOut">1×</output><input type="range" id="frZoom" min="1" max="4" step="0.05" value="1"></label>
-            <label class="st-range"><span class="st-field__label">Light</span><output id="frLightOut">0</output><input type="range" id="frLight" min="-100" max="100" step="5" value="0"></label>
-            <label class="st-range"><span class="st-field__label">Contrast</span><output id="frContrastOut">0</output><input type="range" id="frContrast" min="-100" max="100" step="5" value="0"></label>
-            <label class="st-range"><span class="st-field__label">Colour</span><output id="frColourOut">0</output><input type="range" id="frColour" min="-100" max="100" step="5" value="0"></label>
+            <label class="st-range"><span class="st-field__label">Zoom</span><output id="frZoomOut" aria-hidden="true">1×</output><input type="range" id="frZoom" min="1" max="4" step="0.05" value="1"></label>
+            <label class="st-range"><span class="st-field__label">Light</span><output id="frLightOut" aria-hidden="true">0</output><input type="range" id="frLight" min="-100" max="100" step="5" value="0"></label>
+            <label class="st-range"><span class="st-field__label">Contrast</span><output id="frContrastOut" aria-hidden="true">0</output><input type="range" id="frContrast" min="-100" max="100" step="5" value="0"></label>
+            <label class="st-range"><span class="st-field__label">Colour</span><output id="frColourOut" aria-hidden="true">0</output><input type="range" id="frColour" min="-100" max="100" step="5" value="0"></label>
           </div>
         </div>
         <fieldset class="st-seg">
@@ -298,7 +299,7 @@
             <label class="st-radio"><input type="radio" name="ecl" value="M" aria-describedby="hEclM"><span>Sturdy (level M)</span>
               <span class="st-radio__hint" id="hEclM" aria-hidden="true">Survives about twice the damage: a scuffed label, a fold, glare. The picture is a little rougher.</span></label>
           </fieldset>
-          <label class="st-check"><input type="checkbox" id="keysOn" checked><span>Single-key shortcuts (S, K, B, F, N, O, M, W, [ and ]), while no field or button has focus</span></label>
+          <label class="st-check"><input type="checkbox" id="keysOn" checked><span>Single-key shortcuts (S, K, B, F, N, O, M, W, L, [ and ]), while no field or button has focus</span></label>
           <fieldset class="st-radios">
             <legend class="st-legend">How the link is written</legend>
             <label class="st-radio"><input type="radio" name="mode" value="exact" checked aria-describedby="hExact"><span>Exact link</span>
@@ -331,6 +332,21 @@
       </div>
       <div class="ts-strip" id="strip" aria-hidden="true"></div>
       <p class="ts-slug"><span id="variantLine" aria-live="polite">—</span><span id="slugId">Code ID <b class="st-num" id="fId">—</b></span></p>
+      <!-- while it is alive (live.js), in place of the strip and the slug -->
+      <div class="ts-live" id="liveBox" hidden>
+        <p class="ts-live__state" id="liveState"></p>
+        <span class="st-vh" id="liveSaid" role="status"></span>
+        <fieldset class="st-seg">
+          <legend class="st-vh">How the picture moves</legend>
+          <div class="st-seg__row">
+            <label><input type="radio" name="liveMotion" value="sway" checked><span>Sway</span></label>
+            <label><input type="radio" name="liveMotion" value="ripple"><span>Ripple</span></label>
+            <label><input type="radio" name="liveMotion" value="swirl"><span>Swirl</span></label>
+            <label><input type="radio" name="liveMotion" value="breathe"><span>Breathe</span></label>
+            <label><input type="radio" name="liveMotion" value="still"><span>Still</span></label>
+          </div>
+        </fieldset>
+      </div>
     </div>
     <div class="ts-tools">
       <div class="ts-tools__group" role="group" aria-label="Variants">
@@ -342,6 +358,13 @@
       <div class="ts-tools__group" role="group" aria-label="View">
         <button class="st-btn st-btn--quiet" id="overlay" aria-pressed="false" title="Show the picture (M)">Show the picture</button>
         <button class="st-btn st-btn--quiet" id="watch" data-i="history" title="Replay how this code was solved (W)" disabled>Watch it solve</button>
+        <button class="st-btn st-btn--quiet" id="live" data-i="wave" title="Its modules flow from one code to the next (L)" disabled>Bring it to life</button>
+      </div>
+      <div class="ts-tools__group" id="liveTools" role="group" aria-label="Living code" hidden>
+        <button class="st-btn" id="liveVideo" data-i="video" disabled>Save the video</button>
+        <button class="st-btn" id="liveGif" data-i="photo" disabled>Save a GIF</button>
+        <button class="st-btn st-btn--quiet" id="liveFlow" aria-pressed="false" title="Smoother to watch, a little harder to scan">Never slow down</button>
+        <button class="st-btn st-btn--quiet" id="liveRest" data-i="close" title="Back to the code at rest (L)">Put it to rest</button>
       </div>
     </div>
     <dl class="ts-facts">
@@ -583,11 +606,16 @@
         <p>The scan test reads the code as a phone's camera would see it six ways: close up, printed, out of focus,
           at an angle, in dim light, through a grainy sensor. The strip under the code fills in as each is read.
           ScanLab goes further: 120 damaged pictures, each read by two readers written apart from each other.</p>
+        <p>A living code goes through twelve codes of the same link. Between two of them every module travels: to the place
+          of a module of the next code where the picture is carrying it, or, where there is none, into its nearest neighbour;
+          a new one buds off a neighbour. At each stop the modules lie exactly where that code has them. The page reads the
+          whole loop and says how many of its frames read, and how far apart. It is meant for a screen: show it, and point
+          a phone at it.</p>
         <p>The page's address always holds the recipe for the code on screen. Copy recipe shares it; opening it, or
           pasting it into the link field, makes the same code again. Back and Forward undo and redo each change.
           Nothing you type or choose leaves this browser.</p>
         <p>Keys, while no field or button has focus: S shuffles, K keeps looking, B goes back to the best, F fills the shapes,
-          N steps the background, O draws one colour, M shows the picture, W watches it solve, [ and ] step the density.
+          N steps the background, O draws one colour, M shows the picture, W watches it solve, L brings it to life, [ and ] step the density.
           They can be turned off under More options.</p>
       </div>
       <details class="st-details">
@@ -596,7 +624,7 @@
           <p>The method is Russ Cox's QArt codes (2012). The QR code itself is made by Project Nayuki's QR Code
             generator library (MIT licence). The scan tests use ZXing-C++ (Apache licence 2.0), built for the browser
             by zxing-wasm (MIT licence); ScanLab's second reader is jsQR (Apache licence 2.0); the batch ZIP is packed
-            by fflate (MIT licence). The page is set in Archivo, and words in codes are drawn from Montserrat's
+            by fflate, a living code's GIF written by gifenc and its video by mp4-muxer (all MIT licence). The page is set in Archivo, and words in codes are drawn from Montserrat's
             outlines, both under the SIL Open Font Licence 1.1. The full notices are in <a href="LICENSES.txt">LICENSES.txt</a>.
             <span class="st-num" id="build"></span></p>
         </div>

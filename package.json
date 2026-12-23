@@ -15,7 +15,9 @@
     "@fontsource-variable/archivo": "^5.3.1",
     "esbuild": "^0.25.12",
     "fflate": "^0.8.4",
+    "gifenc": "1.0.3",
     "jsqr": "^1.4.0",
+    "mp4-muxer": "5.2.2",
     "zxing-wasm": "^3.1.9"
   },
   "repository": {

@@ -40,14 +40,10 @@ export function scene(code, cls, look, { border = 4, style = 'liquid', solid = f
   // white. Every tint is light enough (luma 205 or more) to read as a light module.
   if (look.light) {
     const zone = (r, c) => (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8);
-    const by = new Map();
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
-      const p = r * n + c, f = look.light[cls[p]];
-      if (code.modules[p] || !f || zone(r, c)) continue;
-      if (!by.has(f)) by.set(f, []);
-      by.get(f).push({ t: 'rect', x: border + c, y: border + r, w: 1, h: 1 });
-    }
-    for (const [fill, shapes] of by) layers.push({ fill, rule: 'nonzero', shapes, role: 'tint' });
+    const cells = Array.from({ length: n * n }, (_, p) => (code.modules[p] || zone((p - (p % n)) / n, p % n) ? null : look.light[cls[p]] || null)), order = new Map();
+    for (const f of cells) if (f && !order.has(f)) order.set(f, order.size);
+    const later = (r, c, f) => { const g = cells[r * n + c]; return !!g && order.get(g) > order.get(f); };
+    for (const [fill, shapes] of tiled(n, border, cells, [...order.keys()], later)) layers.push({ fill, rule: 'nonzero', shapes, role: 'tint' });
   }
   // Solid shapes: a light module inside a shape (two of its four neighbours in the shape) in a tint.
   if (solid && code.dark) {
@@ -68,17 +64,16 @@ export function scene(code, cls, look, { border = 4, style = 'liquid', solid = f
   const per = look.colors.map(() => []);
   const add = (k, s) => per[k].push(s);
   if (style === 'molten') molten(n, border, cls, at, per, draft ? 4 : 8);
-  else {
+  else if (style === 'squares') {
+    // the colours in the order they are drawn: 1 and up, and 0 (the ink) last
+    const cells = Array.from({ length: n * n }, (_, p) => (at((p - (p % n)) / n, p % n) ? cls[p] : null)), rank = (k) => (k === 0 ? Infinity : k);
+    const used = [...new Set(cells)].filter((k) => k !== null);
+    for (const [k, shapes] of tiled(n, border, cells, used, (r, c, k) => { const q = cells[r * n + c]; return q !== null && rank(q) > rank(k); })) per[k] = shapes;
+  } else {
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
       if (!at(r, c)) continue;
       const k = cls[r * n + c], x = border + c, y = border + r;
-      if (style === 'squares') {
-        // one rectangle per run along the row
-        if (at(r, c - 1) && cls[r * n + c - 1] === k) continue;
-        let len = 1;
-        while (at(r, c + len) && cls[r * n + c + len] === k) len++;
-        add(k, { t: 'rect', x, y, w: len, h: 1 });
-      } else if (style === 'dots') {
+      if (style === 'dots') {
         add(k, { t: 'circle', cx: x + 0.5, cy: y + 0.5, r: 0.45 });
       } else if (style === 'circuit') {
         add(k, { t: 'circle', cx: x + 0.5, cy: y + 0.5, r: 0.42 });
@@ -158,6 +153,35 @@ function screenDots(code, cls, look, border) {
     by.get(fill).push({ t: 'circle', cx: border + c + 1, cy: border + r + 1, r: DOT });
   }
   return [...by].map(([fill, shapes]) => ({ fill, rule: 'nonzero', shapes, role: 'screen' }));
+}
+
+// Square cells of several colours, as rectangles: a run of one colour along a row is one. Where two colours only
+// touch, each covers a part of the pixels along the join and the paper shows through between them, a white hairline.
+// So, as a printer traps one ink under the next, a colour reaches LAP under a neighbour that is drawn after it: it
+// cannot be seen there, except in the join. (From light to dark there is no need: no hairline shows on an edge.)
+// (trap: a shape that is only that.) cells: a colour's key, or null; later(r, c, key): whether what is at
+// (r, c) is drawn after key's colour. Returns a map from each key (in the order given) to its shapes.
+const LAP = 0.3, INSET = 0.1;
+function tiled(n, border, cells, keys, later) {
+  const out = new Map(keys.map((k) => [k, []]));
+  const over = (r, c, k) => r >= 0 && c >= 0 && r < n && c < n && cells[r * n + c] !== k && later(r, c, k);
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const k = cells[r * n + c];
+    if (k === null || (c && cells[r * n + c - 1] === k)) continue;
+    let end = c + 1;
+    while (end < n && cells[r * n + end] === k) end++;
+    const x0 = c - (over(r, c - 1, k) ? LAP : 0), x1 = end + (over(r, end, k) ? LAP : 0), shapes = out.get(k);
+    shapes.push({ t: 'rect', x: border + x0, y: border + r, w: x1 - x0, h: 1 });
+    // under what is above and below it, along each stretch of the run that has a later colour there
+    for (const [dy, y] of [[-1, r - LAP], [1, r + 1]]) for (let a = c; a < end; a++) {
+      if (!over(r + dy, a, k)) continue;
+      let b = a + 1;
+      while (b < end && over(r + dy, b, k)) b++;
+      shapes.push({ t: 'rect', x: border + a + INSET, y: border + y, w: b - a - 2 * INSET, h: LAP, trap: true });
+      a = b;
+    }
+  }
+  return out;
 }
 
 // A square with its corners cut, as a polygon.

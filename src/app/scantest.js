@@ -76,3 +76,14 @@ export async function readScene(sc, w, h, { invert = false } = {}) {
     worker.postMessage({ type: 'read', id, scene: sc, w, h, invert });
   });
 }
+
+// A picture read as it is (a living code's frame): RGBA bytes, w x h. The bytes go to the worker. It fails if the
+// reader could not run, which is not the same as a picture that does not read.
+export async function readImage(data, w, h, { invert = false } = {}) {
+  await ready;
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, (m) => { waiting.delete(id); if (m.type === 'read') resolve(m.text); else reject(new Error(m.error || 'the reader did not run')); });
+    worker.postMessage({ type: 'image', id, data, w, h, invert }, [data]);
+  });
+}

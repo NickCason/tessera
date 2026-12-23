@@ -410,6 +410,63 @@ await step('the background search goes on quietly to its limit; a better code th
   await c3.close();
 });
 
+await step('brought to life: its modules flow over the code, the loop is read, the address holds it, a GIF saves, and it goes to rest', async () => {
+  const c5 = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  await c5.route('**/*', serve(ORIGIN));
+  await c5.addInitScript(() => { globalThis.TESSERA_NO_BACKGROUND = true; globalThis.TESSERA_LIVE_STOPS = 3; });
+  const p = await c5.newPage(), problems = [];
+  p.on('pageerror', (e) => problems.push(e.message));
+  await p.goto(ORIGIN);
+  await until(p, DRAWN, 'a photo');
+  const id = await p.textContent('#fId'), read = (q) => q.waitForFunction(() => /^It reads in \d+ % of its frames/.test(document.querySelector('#liveState').textContent), null, { timeout: 120000 });
+  await p.click('#live');
+  await p.waitForSelector('#art canvas.qr-live');
+  assert.ok(await p.isVisible('#liveRest') && !(await p.isVisible('#shuffle')) && !(await p.isVisible('#strip')), 'its controls take the place of the others');
+  await read(p);
+  assert.ok(Number((await p.textContent('#liveState')).match(/(\d+) %/)[1]) >= 25, await p.textContent('#liveState'));
+  assert.match(p.url(), /live=sway/);
+  assert.equal(await p.evaluate(() => document.activeElement.name), 'liveMotion', 'the focus goes to its controls');
+  assert.equal(await p.textContent('#fId'), id, 'the code at rest is the same code');
+  // it moves: two moments differ
+  const look = () => p.evaluate(() => { const c = document.querySelector('canvas.qr-live'), k = document.createElement('canvas'); k.width = k.height = 64; const g = k.getContext('2d'); g.drawImage(c, 0, 0, 64, 64); return [...g.getImageData(0, 0, 64, 64).data].filter((_, i) => i % 4 === 0); });
+  const one = await look(); await p.waitForTimeout(700); const two = await look();
+  assert.ok(one.reduce((a, v, i) => a + Math.abs(v - two[i]), 0) / one.length > 1, 'it moves');
+  // the GIF: 3 stops of half a second at 20 frames a second, round for ever; its first frame is a code of the link
+  const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 120000 }), p.click('#liveGif')]), gif = readFileSync(await dl.path());
+  assert.equal(gif.subarray(0, 6).toString('latin1'), 'GIF89a');
+  assert.ok(gif.includes(Buffer.from('NETSCAPE2.0')) && gif.readUInt16LE(6) === 480 && gif.readUInt16LE(8) === 480);
+  let frames = 0; for (let i = 0; i < gif.length - 8; i++) if (gif[i] === 0x21 && gif[i + 1] === 0xF9 && gif[i + 2] === 4 && gif.readUInt16LE(i + 4) === 5 && gif[i + 7] === 0) frames++;
+  assert.equal(frames, 30);
+  const got = await readBarcodes(await p.evaluate(async (b64) => {
+    const bmp = await createImageBitmap(await (await fetch(`data:image/gif;base64,${b64}`)).blob()), c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; const g = c.getContext('2d'); g.drawImage(bmp, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data; let s = ''; for (let i = 0; i < d.length; i += 8192) s += String.fromCharCode(...d.subarray(i, i + 8192)); return { data: btoa(s), width: c.width, height: c.height };
+  }, gif.toString('base64')).then((r) => ({ data: new Uint8ClampedArray(Buffer.from(r.data, 'base64')), width: r.width, height: r.height })), { formats: ['QRCode'], tryHarder: true });
+  assert.ok(got.length && got[0].text === await p.inputValue('#link'), 'the first frame reads as the link');
+  // the address opens it alive
+  const q = await c5.newPage();
+  await q.goto(p.url());
+  await q.waitForSelector('#art canvas.qr-live', { timeout: 60000 });
+  assert.equal(await q.evaluate(() => document.activeElement === document.body), true, 'opened alive, it takes no focus');
+  await q.close();
+  // Back undoes a change of its motion, and Forward does it again
+  await p.click('label:has(input[name="liveMotion"][value="swirl"])');
+  await p.waitForFunction(() => /live=swirl/.test(location.hash)); await read(p);
+  await p.goBack(); await p.waitForFunction(() => /live=sway/.test(location.hash) && document.querySelector('canvas.qr-live')); await read(p);
+  await p.goForward(); await p.waitForFunction(() => /live=swirl/.test(location.hash) && document.querySelector('canvas.qr-live')); await read(p);
+  // at rest again, a GIF asked for just before still saved; and any change of the code ends it
+  const late = p.waitForEvent('download', { timeout: 120000 });
+  await p.click('#liveGif');
+  await p.click('#liveRest');
+  assert.match((await late).suggestedFilename(), /-living-swirl\.gif$/);
+  await p.waitForFunction(() => !document.querySelector('canvas.qr-live') && !/live=/.test(location.hash) && document.querySelector('#liveBox').hidden);
+  assert.ok(await p.isVisible('#shuffle') && await p.evaluate(() => document.activeElement.id === 'live'), 'and back to its button');
+  await p.click('#live'); await p.waitForSelector('#art canvas.qr-live');
+  await p.fill('#link', 'https://example.com/other');
+  await until(p, (id) => document.querySelector('#fId').textContent !== id && !document.querySelector('canvas.qr-live') && document.querySelector('#liveBox').hidden, id);
+  assert.deepEqual(problems, []);
+  await c5.close();
+});
+
 await step('the single offline file draws the sample photo and scans 6 of 6, with no network', async () => {
   const p = await browser.newPage();
   const asked = [];

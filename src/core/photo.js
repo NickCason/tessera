@@ -133,12 +133,13 @@ function palette(rgb, n) {
   return { centres: cent, of };
 }
 
-// The picture: { look, baseFor(n), legible(n), info }. look: 'graphic' | 'portrait' | 'poster'.
-export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper = '#FFFFFF', tune = {} } = {}) {
+// The picture: { look, baseFor(n), legible(n), info, palette }. look: 'graphic' | 'portrait' | 'poster'.
+// palette: another picture's colours to draw this one in (the same photo a moment later, in a living code).
+export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper = '#FFFFFF', tune = {}, palette: colours = null } = {}) {
   if (!PHOTO_LOOKS.includes(look)) look = 'portrait';
   const colour = look !== 'graphic';
   let lookObj = { colors: [null], ink, ring: ink, pupils: [ink, ink, ink], paper };
-  let firstPalette = null;
+  let firstPalette = colours;
   const cache = new Map();
   function baseFor(n) {
     if (cache.has(n)) return cache.get(n);
@@ -180,7 +181,7 @@ export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper
     return t0;
   }
   if (colour) {
-    baseFor(65);                                                  // the colours, fixed once
+    if (!firstPalette) baseFor(65);                               // the colours, fixed once
     const D = tune.dark ?? DARK, L = tune.light ?? LIGHT, A = tune.alpha ?? ALPHA;
     const tintBase = [null, ...firstPalette.map(hex)];
     lookObj = { colors: [null, ...firstPalette.map((c) => hex(deepen(c, D)))], tintBase,
@@ -189,7 +190,7 @@ export function photoPicture(pixels, { look = 'portrait', ink = '#000000', paper
       safe: { colors: [null, ...firstPalette.map((c) => hex(deepen(c, tune.safeDark ?? SAFE_DARK, tune.safeFloor ?? 0, y601)))], tintBase, light: undefined, ink, ring: ink, pupils: [ink, ink, ink], paper } };
   }
   return {
-    look: lookObj, baseFor,
+    look: lookObj, baseFor, palette: firstPalette,
     // a photo reads best with the most modules: auto goes to 81 (version 16)
     legible: (n) => n >= 81,
     info: { look, colours: colour ? K : 1 },

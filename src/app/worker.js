@@ -9,6 +9,8 @@
 // Keep looking and Shuffle (deep): more variants as well as the pool (the twelve best so far), with
 // progress as it goes; done then carries the twelve best of all of them, for the gallery and the next
 // search. The background search ('search') does the same quietly, for the request on screen.
+// A living code ('live', core/live.js): the codes of its stops and the way every module travels between them,
+// posted as 'lived'. It goes on while the background search waits.
 // A newer request stops an older one between codes. Results are kept for the last few pictures, so a
 // shuffle, a change of style or of density does not compute everything again.
 import { encodeVariant, traceVariant, autoVersion, tileVersions, MARK, MARK_LOOK, ENGINE, SETTINGS } from '../core/code.js';
@@ -16,6 +18,7 @@ import { pictureFromPixels } from '../core/picture.js';
 import { photoPicture } from '../core/photo.js';
 import { composePicture } from '../core/compose.js';
 import { grainRisk } from '../core/grain.js';
+import { warp, warpBase, flowOf, drops } from '../core/live.js';
 
 // An image of your own: its pixels, and the picture each engine makes of them (built when first asked).
 let pixels = null, imageOpts = null, imageId = 0, latest = 0;
@@ -108,6 +111,8 @@ self.onmessage = async (e) => {
     return;
   }
   if (m.type === 'rank') { rank(m); return; }
+  if (m.type === 'live') { await live(m); return; }
+  if (m.type === 'live-stop') { living = null; return; }
   if (m.type === 'trace') {
     // Watch it solve: the order the shown code's modules were decided in
     try {
@@ -202,6 +207,46 @@ async function deep(m, ver, opts, encode, look) {
   for (const c of top) encode.put(ver, c);
   post({ type: d.quiet ? 'searched' : 'done', id, ranked: top.map(summary),
     deep: { top: top.map((c) => c.variant), searched: of, next: list ? (d.next ?? SETTINGS.variants) : d.to } });
+}
+
+// A living code's loop, sent as it is made so that it can start at once. m.stops: how many; m.variants: which variant
+// draws each (another is asked for where one did not read); m.rest: the variant on the page, whose code flows into
+// the loop as it begins. First the first stop and the way into it (intro), then each stop with the move that leads to
+// it, and last the move back to the first (done). next: the flow of the move after, whose speed the drops land with.
+let living = null;
+const stopCache = new Map();                                      // picture, motion, stop and variant -> code
+async function live(m) {
+  const { id, text, mode, version, motion, strength, stops: L, variants } = m, ecl = m.ecl === 'M' ? 'M' : 'L';
+  living = id;
+  try {
+    const P = pictureFor(m.picture, m.engine || ENGINE) || { pic: BLANK, key: 'blank' };
+    const photoLook = m.picture && m.picture.kind === 'photo' && P.pic.palette !== undefined ? m.picture : null;
+    const pictureAt = (k) => (k === null || motion === 'still' ? P.pic
+      : photoLook ? photoPicture(warp(photo.pixels, motion, k / L, strength), { look: photoLook.look, ink: photoLook.ink || MARK_LOOK.ink, palette: P.pic.palette })
+        : { baseFor: (n) => warpBase(P.pic.baseFor(n), motion, k / L, strength) });
+    // the code at stop k (null: at rest)
+    const codeAt = (k) => {
+      const v = k === null ? m.rest : variants[k], key = [text, mode, ecl, version, P.key, k === null || motion === 'still' ? '' : `${motion}|${strength}|${L}|${k}`, v].join('\u0000');
+      if (!stopCache.has(key)) { stopCache.set(key, encodeVariant(text, version, v, { mode, ecl, picture: pictureAt(k) })); trim(stopCache, 96); }
+      return stopCache.get(key);
+    };
+    const rest = codeAt(null), first = codeAt(0), n = first.size, fixed = first.isFn;
+    const skip = Uint8Array.from({ length: n * n }, (_, p) => { const c = p % n, r = (p - c) / n; return (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7) ? 1 : 0; });
+    const flowAt = (k) => flowOf(motion, n, k === null ? null : (k % L) / L, k === null ? 0 : (k % L + 1) / L, strength);
+    const stopOf = (c) => (photoLook ? { cls: c.cls } : { cls: c.cls, dark: c.dark });
+    const between = (A, B, flow) => ({ drops: drops(A, B, flow, { n, fixed, skip }), flow });
+    let flow = flowAt(0), before = first;
+    post({ type: 'lived', id, n, fixed, of: L, rest: stopOf(rest), stop: stopOf(first), move: between(rest, first, flowAt(null)), next: flow });
+    for (let k = 1; k <= L; k++) {
+      await new Promise((r) => setTimeout(r, 0));
+      if (living !== id) return;
+      const code = k < L ? codeAt(k) : first, next = flowAt(k);
+      post({ type: 'lived', id, k, stop: k < L ? stopOf(code) : null, move: between(before, code, flow), next, done: k === L });
+      before = code; flow = next;
+    }
+  } catch (err) {
+    post({ type: 'lived', id, error: String((err && err.message) || err) });
+  }
 }
 
 // Batch: one row's twelve variants at the automatic density, best-looking first (ties to the lower

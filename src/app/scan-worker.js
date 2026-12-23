@@ -1,6 +1,6 @@
 // The scan test off the page's thread. The label is painted from its scene (exactly as its SVG draws it),
 // seen the six ways a phone's camera might see it (conditions.js) and read by ZXing; each condition's
-// result goes back as soon as it is known. Also the density tiles' quick read. The page stays free
+// result goes back as soon as it is known. Also the density tiles' quick read, and a living code's frames. The page stays free
 // whatever the size of the code.
 import { readBarcodes, prepareZXingModule } from 'zxing-wasm/reader';
 import { see, thumbCanvas } from './conditions.js';
@@ -33,6 +33,7 @@ self.onmessage = async (e) => {
       self.postMessage({ type: 'read', id: m.id, text: await read(c.getContext('2d').getImageData(0, 0, c.width, c.height), m.invert) });
       return;
     }
+    if (m.type === 'image') { self.postMessage({ type: 'read', id: m.id, text: await read(new ImageData(new Uint8ClampedArray(m.data), m.w, m.h), m.invert) }); return; }
     if (m.type !== 'scan') return;
     const { id, scene, keys, expected, invert, thumbs, levels, paper } = m;
     const drawAt = drawer(scene), W = scene.W, H = scene.H || scene.W;

@@ -7,6 +7,8 @@ import { toSVG, SCREENED } from '../core/render.js';
 import { oneColour } from '../core/frame.js';
 import { MAKE, drawLabel } from './files.js';
 import { prepare, drawRipple, videoType, recordReveal } from './ripple.js';
+import { liveCodes, canLive, canVideo } from './live.js';
+import { MOTIONS } from '../core/live.js';
 import { initBatch } from './batch.js';
 import { checkLink } from '../core/linkcheck.js';
 import { KINDS, buildPayload, readPayload, payloadName, holdsSecret, fieldProblems } from '../core/payload.js';
@@ -46,7 +48,7 @@ const ui = {
   linkCheck: $('linkCheck'), copyRecipe: $('copyRecipe'), kind: $('kind'),
   kerf: $('kerf'), lpDpi: $('lpDpi'), lpSize: $('lpSize'), lpHint: $('lpHint'), labelPng: $('dlLabelPng'), zpl: $('dlZpl'),
   labRun: $('labRun'), labReport: $('labReport'), labMeta: $('labMeta'), labProgress: $('labProgress'), labTable: $('labTable'), labRows: $('labRows'), recentBox: $('recentBox'), recent: $('recent'), recentClear: $('recentClear'),
-  watch: $('watch'), mockups: $('mockups'),
+  watch: $('watch'), mockups: $('mockups'), live: $('live'),
   useNote: $('useNote'), useGo: $('useGo'), peek: $('peek'), peekArt: $('peekArt'), betterReady: $('betterReady'),
 };
 const BORDER = SETTINGS.border;
@@ -75,7 +77,9 @@ const state = {
   // 'off', dropped (nothing read with them); 'on', kept although a test failed, as asked. Settled for one link,
   // picture and style (key), so every variant of them is drawn alike, and the recipe says which.
   tints: null,
-  asMade: false,                 // a recipe that says nothing of its tints: drawn as it was, without dots
+  // what a recipe says beyond the code, for the one request it makes (cur has it from then on):
+  live: null,                    // it is a living code: { motion, flowsOn }
+  asMade: false,                 // it says nothing of its tints: drawn as it was, without dots
 };
 let seq = 0;
 let cur = null;               // the request on screen
@@ -83,7 +87,7 @@ let cur = null;               // the request on screen
 // ScanLab runs (it has the processor to itself); the worker holds between two codes.
 let labBusy = false, searchPaused = false;
 function syncSearchPause() {
-  const want = document.hidden || labBusy;
+  const want = document.hidden || labBusy || live.on;
   if (want === searchPaused) return;
   searchPaused = want;
   worker.postMessage({ type: want ? 'pause' : 'resume' });
@@ -232,7 +236,7 @@ function setDownloads(on) {
   ui.copy.disabled = !on || !canCopy();
   ui.video.disabled = !on || !videoType();
 }
-function setControls(on) { ui.shuffle.disabled = ui.best.disabled = ui.more.disabled = ui.scanThis.disabled = ui.watch.disabled = ui.labRun.disabled = !on; }
+function setControls(on) { ui.live.disabled = !on || !canLive(); ui.shuffle.disabled = ui.best.disabled = ui.more.disabled = ui.scanThis.disabled = ui.watch.disabled = ui.labRun.disabled = !on; }
 
 // A link, cut into pieces that never break inside: after :// and - or _, before / . ? # & =, and every
 // 16 characters of a long run (an ID). It wraps at its punctuation, never mid-word.
@@ -361,7 +365,7 @@ async function loadPhoto(file) {
   let from = { image: img, w, h };
   // A big photo (a phone's 12 or 48 megapixels) is shrunk off the page first: drawn straight from the decoded
   // image, the page would stop for as long as the shrinking takes. What is kept is fine enough to zoom into.
-  if (file && w * h > 4e6 && typeof createImageBitmap === 'function') {
+  if (file && w * h > 4e6 && await turnsPhotos()) {
     try {
       const k = 1600 / Math.max(w, h);
       const bmp = await createImageBitmap(file, { resizeWidth: Math.round(w * k), resizeHeight: Math.round(h * k), resizeQuality: 'high' });
@@ -372,6 +376,20 @@ async function loadPhoto(file) {
   if (id !== photo.pending) return;
   photo.from = from;
   framePhoto();
+}
+// Whether this browser turns a photo as its camera asks (EXIF) when it shrinks it off the page. Some Safaris do not:
+// there a photo taken upright would come out on its side. Asked once, of a photo 2 x 1 that says it is 1 x 2.
+const TURNED = '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/2wBDASstLTw1PHZBQXb4pYyl+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj/wAARCAABAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAaEAEAAQUAAAAAAAAAAAAAAAAAAgMENHOx/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJl7m19kugA//9k=';
+let turns = null;
+function turnsPhotos() {
+  if (!turns) turns = (async () => {
+    try {
+      const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(TURNED), (c) => c.charCodeAt(0))], { type: 'image/jpeg' })), yes = bmp.width === 1 && bmp.height === 2;
+      bmp.close();
+      return yes;
+    } catch { return false; }
+  })();
+  return turns;
 }
 // The photo as it is framed (core/framing.js), at 384 x 384: the pixels the worker draws from.
 let framing = { ...PLAIN };
@@ -471,6 +489,8 @@ crop.addEventListener('keydown', (e) => {
   if (!photo.from || e.altKey || e.ctrlKey || e.metaKey) return;
   const step = e.shiftKey ? 0.1 : 0.02, go = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
   if (go) moveFraming(...go); else if (e.key === '+' || e.key === '=') zoomFraming(1.1); else if (e.key === '-' || e.key === '_') zoomFraming(1 / 1.1); else return;
+  // said, for whoever cannot see the picture move
+  $('frameSaid').textContent = `Centre ${Math.round(100 * framing.x)} % across and ${Math.round(100 * framing.y)} % down, zoom ${Math.round(100 * framing.z) / 100}.`;
   e.preventDefault();
 });
 for (const [k, el] of Object.entries(FRAME)) el.addEventListener('input', () => setFraming({ [k]: Number(el.value) }));
@@ -588,11 +608,13 @@ function request({ deep = null, keep = null } = {}) {
   const id = ++seq;
   setDownloads(false);
   setControls(false);
+  live.stop({ quiet: true });
   hideBetter();
   if (labBusy) { resetLab(); labBusy = false; syncSearchPause(); }     // a new request: ScanLab's run was another code's
   if (!text) {
     cur = null;
     worker.postMessage({ type: 'cancel' });
+    state.asMade = false; state.live = null;
     clearCode(kindNow() === 'link' ? 'Paste a link to draw its code.' : 'Fill in the form to draw its code.');
     setChip('', kindNow() === 'link' ? 'Waiting for a link' : 'Waiting for the form');
     setBanner(null);
@@ -604,6 +626,7 @@ function request({ deep = null, keep = null } = {}) {
     worker.postMessage({ type: 'cancel' });
     clearCode('');
     setChip('warn', 'Not drawn');
+    state.asMade = false; state.live = null;
     setBanner('warn', 'This link already has a # part', 'A number tail would change where the link goes. Choose "Exact link" under More options.');
     clearGallery();
     return;
@@ -620,8 +643,8 @@ function request({ deep = null, keep = null } = {}) {
   const before = cur && cur.code ? cur.code.variant : null;
   cur = { id, deepKey: key, text, kind: spec.kind, mode: mode(), ecl: ecl(), plan: null, code: null, look: MARK_LOOK, svg: '', scene: null, W: 0, H: 0, ranked: null, fallback: false, gallery: new Map(), busy: true,
     shuffled: !!(deep && deep.more), before,
-    tintsKey, dots: as === 'dots', safe: as === 'off', tintsAnyway: as === 'on', asMade: state.asMade };
-  state.asMade = false;
+    tintsKey, dots: as === 'dots', safe: as === 'off', tintsAnyway: as === 'on', asMade: state.asMade, live: state.live };
+  state.asMade = false; state.live = null;
   if (keep) { cur.engaged = true; cur.kept = true; cur.keepBetter = keep.better; }
   const note = picKind() === 'photo' ? photoStanding : needsImage() ? standing : null;
   if (note) setBanner(...note); else setBanner(null);
@@ -647,6 +670,7 @@ function clearCode(meta) {
 
 worker.onmessage = (e) => {
   const m = e.data;
+  if (m.type === 'lived') { live.onLived(m); return; }
   if (m.type === 'picture') { onPicture(m); return; }
   if (m.type === 'photo') { onPhoto(m); return; }
   if (m.type === 'traced') { onTraced(m); return; }
@@ -900,6 +924,7 @@ function showCode(base) {
   const key = seedOf(svg);
   if (labFor !== key) resetLab();                                // a new label: ScanLab's results were another's
   if (key === shownKey) { markGallery(); return; }               // the same label: nothing to draw, nothing moves
+  live.stop({ quiet: true });
   shownKey = key;
   if (!lastScan || lastScan.key !== key) resetRows('Waiting');  // what was seen belonged to another label
   const before = onScreen;
@@ -1244,6 +1269,8 @@ function finish(res) {
   syncLabelPrinter();
   if (cur.stayed) toast('None of the twelve more looks more like the picture: the code stays.');
   startBackground();
+  // a recipe of a living code (where it may not move, the address still says it is one)
+  if (cur.live && !live.on && canLive() && !reducedMotion()) { bringToLife(cur.live); cur.live = null; }
   if (cur.keepBetter) { const code = cur.keepBetter; cur.keepBetter = null; onBetter({ id: cur.id, code }); }   // the offer, in the new style
 }
 
@@ -1541,6 +1568,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'n') { e.preventDefault(); stepBackground(); }
   else if (k === 'o') { e.preventDefault(); ui.oneColour.click(); }
   else if (k === 'w' && !ui.watch.disabled) { e.preventDefault(); ui.watch.click(); }
+  else if (k === 'l' && !ui.live.disabled) { e.preventDefault(); if (live.on) live.stop(); else ui.live.click(); }
   else if ((k === '[' || k === ']') && cur && cur.code) {
     e.preventDefault();
     const v = Math.max(5, Math.min(40, cur.code.version + (k === ']' ? 1 : -1)));
@@ -1681,6 +1709,79 @@ ui.video.addEventListener('click', () => saving(async () => {
     toast(`Video downloaded: ${v.width} × ${v.height}, ${v.seconds.toFixed(1)} seconds, ${v.ext.toUpperCase()}.`);
   });
   ui.video.disabled = !downloadsOn || !videoType();
+}));
+
+// ---------------------------------------------------------------------------------------------
+// The living code (live.js): the background search waits while it plays, any change to the code ends it, and the
+// recipe says it is alive, so the address opens it so.
+const live = liveCodes({
+  post: (m) => worker.postMessage(m),
+  code: () => (!cur || !cur.code ? null : { variant: cur.code.variant, ranked: cur.ranked ? cur.ranked.map((c) => c.variant) : [...cur.gallery.values()].sort((a, b) => b.likeness - a.likeness).map((c) => c.variant),
+    ask: { text: cur.text, mode: cur.mode, ecl: cur.ecl, version: cur.code.version, picture: pictureSpec(), engine: state.engine } }),
+  drawn: () => ({ look: lookNow(), scene: cur.scene, invert: inverted(), solid: solidOn() && !state.one }),
+  art: ui.art,
+  seen: () => artSeen,
+  // its progress is shown; how it ends is also said to a screen reader
+  say: (words, { trouble = '', told = false } = {}) => { $('liveState').textContent = words; if (told || !words) $('liveSaid').textContent = words; if (trouble) toast(trouble); },
+  changed: (quiet) => {
+    const on = live.on, was = !$('liveBox').hidden, had = document.activeElement || document.body;
+    if (on && cur) cur.engaged = true;                             // in use: a better variant is offered, never put in its place
+    document.querySelector('.ts-stage').classList.toggle('is-live', on);
+    $('liveBox').hidden = $('liveTools').hidden = !on;
+    // its controls go: if the focus was on one, it goes to the button they came from
+    if (!on && was && had.closest('#liveBox, #liveTools')) ui.live.focus({ preventScroll: true });
+    syncLiveFiles();
+    syncSearchPause();
+    if (!quiet && cur && cur.code && !cur.busy) keepRecipe();
+  },
+});
+// One file at a time, once the loop has been read.
+let makingLive = false;
+function syncLiveFiles() {
+  $('liveVideo').disabled = makingLive || !live.ready || !canVideo();
+  $('liveGif').disabled = makingLive || !live.ready;
+}
+if (!canLive()) ui.live.hidden = true;
+// The whole code brought into the window, if some of it is out (a phone, whose button is below it).
+function showStage() {
+  const r = ui.art.getBoundingClientRect(), head = document.querySelector('.ts-head').getBoundingClientRect().bottom;
+  if (r.top >= head && r.bottom <= innerHeight) return;
+  scrollBy({ top: r.top - head - 24, behavior: reducedMotion() ? 'auto' : 'smooth' });
+}
+function bringToLife({ motion, flowsOn }) {
+  const el = document.querySelector(`input[name="liveMotion"][value="${motion}"]`);
+  if (el) el.checked = true;
+  $('liveFlow').setAttribute('aria-pressed', String(flowsOn));
+  live.set(motion, flowsOn);
+  live.start();
+}
+ui.live.addEventListener('click', () => {
+  stopSolve();
+  live.start();
+  if (!live.on) return;
+  cur.live = null;
+  showStage();                                                    // the button gives way to the controls, and the focus goes along
+  document.querySelector('input[name="liveMotion"]:checked').focus({ preventScroll: true });
+});
+$('liveRest').addEventListener('click', () => { cur.live = null; live.stop(); ui.live.focus({ preventScroll: true }); });
+for (const r of document.querySelectorAll('input[name="liveMotion"]')) r.addEventListener('change', () => live.set(radio('liveMotion'), live.flowsOn));
+$('liveFlow').addEventListener('st:toggle', (e) => live.set(live.motion, e.detail.pressed));
+for (const [id, make, what] of [['liveVideo', 'video', 'Video'], ['liveGif', 'gif', 'GIF']]) $(id).addEventListener('click', () => saving(async () => {
+  remember();
+  const name = stem(), motion = live.motion;
+  makingLive = true;
+  syncLiveFiles();
+  try {
+    const f = await live[make]();
+    download(f.blob, `${name}-living-${motion}.${f.ext}`);
+    toast(`${what} downloaded: ${f.w} × ${f.h}, ${Math.round(10 * f.seconds) / 10} seconds, ${(f.blob.size / 1048576).toFixed(1)} MB.`);
+  } catch (err) {
+    console.warn('Tessera:', err);
+    toast(/taken away/.test(err.message) ? `The ${what} was not finished: the graphics chip was taken away. Try once more.` : `The ${what} could not be made in this browser.`);
+  }
+  makingLive = false;
+  syncLiveFiles();
+  if (document.activeElement === document.body && !$('liveTools').hidden) $(id).focus({ preventScroll: true });   // (a button turned off loses the focus)
 }));
 
 // ---------------------------------------------------------------------------------------------
@@ -1975,6 +2076,8 @@ function recipeOf() {
   if (state.printMm !== 'min') p.set('w', String(state.printMm));
   if (ecl() !== 'L') p.set('ecl', ecl());
   if (mode() !== 'exact') p.set('mode', mode());
+  const alive = live.on ? live : cur.live;                        // (cur.live: asked for by the recipe, about to be)
+  if (alive) p.set('live', alive.motion + (alive.flowsOn ? '-on' : ''));
   return p.toString();
 }
 let written = '';                                // the recipe of the code on screen (in the address, or about to be)
@@ -2026,6 +2129,8 @@ function applyRecipe(text) {
   const tints = ['dots', 'off', 'on'].includes(p.get('tints')) ? p.get('tints') : null;
   state.tints = tints ? { key: null, as: tints } : null;
   state.asMade = !tints;
+  const [motion, on] = String(p.get('live') || '').split('-');
+  state.live = MOTIONS[motion] ? { motion, flowsOn: on === 'on' } : null;
   state.dots = $('dotsOn').checked = tints !== 'off' && tints !== 'on';
   if (p.has('words')) ui.words.value = p.get('words').slice(0, 40);
   if (p.has('wc')) set('wordColour', p.get('wc'));

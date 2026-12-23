@@ -36,6 +36,10 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
   each reads: cyan for a read, magenta for a miss. If the best variant fails one, the next best that
   passes all six is shown. **ScanLab** runs 120 damaged pictures through ZXing and jsQR, and prints a
   quality report on the press's own sheet.
+- **Living codes.** Bring a code to life and its picture sways, ripples, swirls or breathes while its modules
+  flow from one code to the next; every stop is a real code of the same link, so it can be read off a screen as it
+  moves. It plays in the page, saves as a video (MP4 where the browser can write one) or a GIF that loops, and
+  the recipe opens it alive (below).
 - **Files**: PNG, SVG, a PDF the size of the label, a DXF for engravers (with the laser's kerf), a reveal
   video, a one-bit PNG and ZPL for label printers, a batch ZIP of many codes with a sheet of labels, and
   mockups on a plaque, a business card, a slide and a sticker. The PDF, the DXF and the batch's files are
@@ -81,12 +85,39 @@ Measured on eight photos, three framings each (23 Dec 2026): in Poster, the best
 scan test in 3 to 7 of 24 cases at 81 to 137 modules without dots, and in all 24 with them where the sum
 or the scan test asks for them. Graphic and Portrait pass without.
 
+## A living code (`src/core/live.js`, `src/app/living.js`)
+
+A QR code cannot change a little at a time: any change spreads through its error correction, so a new code for
+every frame would flicker. A loop therefore has twelve stops, half a second apart, and a real code at each.
+
+1. The motion is a shift of every point of the picture, which comes round after one loop, dies away at the edge
+   and never folds the picture over itself. At each stop the picture is drawn as it stands there, by the same solver.
+2. Between two stops every dark module travels to the dark module of the next code nearest to where the picture
+   carries it (within 2.5 modules; the closest pairs first, each place given once). A new module buds off the
+   nearest one upstream; one that is gone runs into the nearest one downstream. Nothing pops in or out.
+3. The modules are drawn on the graphics chip (WebGL 2) as drops: soft round fields, added up, liquid where the sum
+   passes a threshold, with their colours mixed by their shares. It is the Molten style's own sum, so at a stop the
+   picture is a Molten code. The photo's pale tints flow behind them.
+4. The page reads eight frames of every move with ZXing, clean, as a screen shows them (not through the six simulated
+   cameras a code at rest must pass), draws again any stop that does not read (in another variant), and says how many
+   frames read and how far apart.
+5. The video is H.264 in an MP4, encoded by the browser. The MP4's description of it is written here
+   (`src/app/h264.js`), from the stream's own settings, as some browsers get it wrong.
+
+It is meant for a screen, so the small dots of a photo's flat areas are left out. It starts with its first stop, and
+the rest are made while it plays. A recipe keeps the motion; the stops may be drawn in other variants elsewhere. Measured on three paintings at 81 modules, as
+saved (23 Dec 2026): 58 to 65 % of the frames of each GIF and MP4 read (ZXing or jsQR), and never more than 0.25
+seconds pass without one that does.
+
 ## Design
 
 The look is a press check. The page is the press table (cool grey) and everything you work on is a white
 sheet. The code sits on a proof sheet with registration targets, crop marks, a control strip and a slug
 line. The palette is process black, with magenta as the one live colour (what is chosen, what to do
 next). Cyan and yellow appear only as printer's marks: cyan where a scan passes, yellow while it runs.
+
+Colours that meet are trapped, as a printer traps one ink under the next: in Squares, each runs a little under the
+one drawn after it, so no hairline of paper shows between them on a screen or in a PDF.
 
 Type is Archivo, with its width carrying the voice: expanded black for the title, condensed for labels and
 figures. The styles are in `src/ui/press.css`, and the small UI kit (icons, toggles, drop zones, toasts,
@@ -96,12 +127,13 @@ dialogs) is in `src/ui/kit.js`.
 
 ```sh
 npm install
-npm test            # 71 tests: the engine, photos (determinism, colours, framing, grain and dots, read-back
-                    # through simulated grain), exports, batch, link check, payloads, ScanLab, labels
+npm test            # 80 tests: the engine, photos (determinism, colours, framing, grain and dots, read-back
+                    # through simulated grain), living codes, their video, squares of many
+                    # colours, exports, batch, link check, payloads, ScanLab, labels
 npm run build       # dist/ (the web app) and dist/single/tessera.html (one offline file)
 PLAYWRIGHT=<path to a playwright package> npm run e2e   # if playwright is not installed here
-                    # Chromium, 21 steps: the photo code is byte for byte what Node draws from the same
-                    # pixels; its framing, its dots and the safe look; words, a logo, styles, the recipe, the PNG, a batch, ScanLab
+                    # Chromium, 22 steps: the photo code is byte for byte what Node draws from the same
+                    # pixels; its framing, its dots and the safe look; a living code and its GIF; words, a logo, styles, the recipe, the PNG, a batch, ScanLab
                     # and the report, the single file from disk, a phone's layout
 ```
 
@@ -117,7 +149,7 @@ PLAYWRIGHT=<path to a playwright package> npm run e2e   # if playwright is not i
 - Nayuki's QR library (MIT).
 - zxing-wasm (MIT) with ZXing-C++ (Apache 2.0).
 - jsQR (Apache 2.0).
-- fflate (MIT).
+- fflate, gifenc and mp4-muxer (MIT).
 - Archivo and Montserrat (SIL Open Font License).
 - The method is Russ Cox's QArt codes (2012).
 

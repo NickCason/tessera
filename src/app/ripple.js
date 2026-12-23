@@ -61,7 +61,8 @@ export function prepare(sc) {
   const band = [W / 2, W + (H - W) / 2];
   return {
     W, H, paper: sc.paper,
-    layers: sc.layers.map((l) => {
+    layers: sc.layers.map((layer) => {
+      const l = { ...layer, shapes: layer.shapes.filter((s) => !s.trap) };   // (what lies hidden under a neighbour, which may come later)
       const framePart = l.role === 'band' || l.role === 'knockout';
       const at = framePart ? null : l.rule === 'evenodd' ? anchors(l.shapes) : l.shapes.map(centre);
       return {
@@ -127,28 +128,37 @@ export function videoType() {
   return null;
 }
 export async function recordReveal(sc, { width = 1080, fps = 30, hold = 1.6, wave = 1.1, grow = 0.45, onProgress = () => {} } = {}) {
-  const kind = videoType();
-  if (!kind) throw new Error('This browser cannot record video.');
-  const P = prepare(sc);
-  const canvas = document.createElement('canvas');
+  const P = prepare(sc), canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = 2 * Math.round((width * P.H) / P.W / 2);            // even, as video encoders want
-  const ctx = canvas.getContext('2d');
-  const stream = canvas.captureStream(0);
-  const track = stream.getVideoTracks()[0];
+  const ctx = canvas.getContext('2d'), lead = 0.3, length = lead + 1.1 * wave + grow + hold;
+  const v = await recordFrames(canvas, { frames: Math.round(length * fps), fps, draw: (i) => drawRipple(ctx, null, P, i / fps - lead, { wave, grow }), onProgress });
+  return { ...v, width: canvas.width, height: canvas.height, seconds: length };
+}
+// A canvas's frames, drawn one by one (draw(i)) and recorded as they come, at their own pace: { blob, ext }.
+export async function recordFrames(canvas, { frames, fps, draw, onProgress = () => {} }) {
+  const kind = videoType();
+  if (!kind) throw new Error('This browser cannot record video.');
+  draw(0);
+  const stream = canvas.captureStream(0), track = stream.getVideoTracks()[0];
   const rec = new MediaRecorder(stream, { mimeType: kind.type, videoBitsPerSecond: 8_000_000 });
   const chunks = [];
   rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
   const done = new Promise((res) => { rec.onstop = res; });
-  const lead = 0.3, length = lead + 1.1 * wave + grow + hold, frames = Math.round(length * fps);
-  drawRipple(ctx, null, P, -1, { wave, grow });
   rec.start();
-  const t0 = performance.now();
+  let t0 = performance.now();
   for (let i = 0; i <= frames; i++) {
-    const due = t0 + (i * 1000) / fps;
-    const wait = due - performance.now();
+    // a hidden tab's timers come once a second: the recording waits there, and goes on when the page is seen again
+    if (document.hidden) {
+      const since = performance.now();
+      rec.pause();
+      await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+      rec.resume();
+      t0 += performance.now() - since;
+    }
+    const wait = t0 + (i * 1000) / fps - performance.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    drawRipple(ctx, null, P, i / fps - lead, { wave, grow });
+    draw(i);
     track.requestFrame();
     onProgress(i / frames);
   }
@@ -157,8 +167,8 @@ export async function recordReveal(sc, { width = 1080, fps = 30, hold = 1.6, wav
   await done;
   track.stop();
   let blob = new Blob(chunks, { type: kind.type.split(';')[0] });
-  if (kind.ext === 'webm') blob = new Blob([withDuration(new Uint8Array(await blob.arrayBuffer()), length)], { type: blob.type });
-  return { blob, ext: kind.ext, width: canvas.width, height: canvas.height, seconds: length };
+  if (kind.ext === 'webm') blob = new Blob([withDuration(new Uint8Array(await blob.arrayBuffer()), frames / fps)], { type: blob.type });
+  return { blob, ext: kind.ext };
 }
 
 // A recorder's WebM says nothing of its length (it was written live), so players show none and some
