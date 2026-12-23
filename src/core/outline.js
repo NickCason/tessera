@@ -137,13 +137,13 @@ function erode(dark, GX, GY, n) {
 }
 
 // The scene painted onto a grid of S cells a module (pad empty cells round it), layer over layer as it is
-// drawn: 1 in each cell whose centre something dark covers. Tints are left out (they are light), and
-// knockouts, and shapes in the paper's colour, clear what is under them.
+// drawn: 1 in each cell whose centre something dark covers. Tints are left out (they are light), as is a
+// photo's screen of dots (too small to cut), and knockouts, and shapes in the paper's colour, clear what is under them.
 function paint(sc, S, pad, Kind = Uint8Array) {
   const H = sc.H || sc.W, GX = sc.W * S + 2 * pad, GY = H * S + 2 * pad;
   const dark = new Kind(GX * GY), q = Math.max(4, Math.ceil(S / 2));
   for (const l of sc.layers) {
-    if (l.role === 'tint') continue;
+    if (l.role === 'tint' || l.role === 'screen') continue;
     const v = l.role === 'knockout' || l.fill === sc.paper ? 0 : 1;
     fillLayer(l.shapes.map((s) => polygon(s, q)), l.rule, S, GX, GY, (i) => { dark[i] = v; }, pad);
   }

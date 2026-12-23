@@ -99,11 +99,15 @@ export function autoVersion(text, { mode = 'exact', picture = MARK, ecl = 'L', e
     small = !picture.legible(4 * v + 17);
     from = v; to = Math.max(to, v);
   }
+  // A shaded picture never matches its black and white plan well (its tones are dithered), so what is asked of it
+  // is the match a plain picture would have with as many bits to spare: those right, and half of the rest.
+  const shaded = !!(picture.baseFor && picture.baseFor(4 * from + 17).shaded);
+  const matchOf = (c) => (shaded ? (1 + c.freeBits / c.isFn.reduce((n, f) => n + !f, 0)) / 2 : c.match);
   let best = null;
   for (let v = from; v <= to; v++) {
     const c = encode(text, v, 0, { mode, picture, ecl });
     if (!c) continue;
-    if (c.match >= SETTINGS.goodMatch[ecl]) return { version: v, longLink: false, small };
+    if (matchOf(c) >= SETTINGS.goodMatch[ecl]) return { version: v, longLink: false, small };
     if (!best || c.match > best.match) best = c;
   }
   if (best) return { version: best.version, longLink: true, small };

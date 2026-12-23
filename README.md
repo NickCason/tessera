@@ -11,8 +11,9 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
 
 ## What it does
 
-- **Photo** (the default): a photo is cut to a square and drawn at 81 modules a side, in one of three
-  looks.
+- **Photo** (the default): a square of a photo, drawn at 81 modules a side in one of three looks. Drag, pinch
+  or zoom to choose the square (the code's three corners are shown on it, so a face can be kept clear of
+  them), and set its light, contrast and colour.
   - Graphic: a bold stencil in one ink.
   - Portrait: light and shade as the photo has them, in its own colours: the outlines first, then the
     tones, dithered around the modules error correction forces (below).
@@ -57,20 +58,28 @@ network needed. Every push to `main` is tested, built and deployed by GitHub Act
    are ranked by how much they look like the photo, both blurred. Measured on the Pearl at 117 modules:
    the blurred code is about 28 % closer to the blurred photo than with the earlier Portrait.
 
-Two rules exist because a phone has to read the result.
+Three rules exist because a phone has to read the result. The cause is the same for all of them. ZXing tells
+dark from light by the darkest and the lightest it finds in small blocks. In a wide flat area there is one kind
+only, so all it finds there is the camera's own grain, and the area reads as noise.
 
 - **Grain in large flat areas.** Deep inside a flat area (six modules all round of one tone), every third
-  module is decided last, so it falls to the error correction and comes out at random. A big perfectly
-  flat field with camera noise on it reads as noise. A plain code with a blank box half its width fails
-  the grainy-camera test in the same way; at 40 % it passes.
-- **The safe look.** Pale tints of different lightness, side by side in a big light area, also read as
-  noise under grain. Each colour photo therefore carries a safe look: the same colours, no tints, and the
-  dark modules close to black (Rec. 601 luma 25 at most, as a camera's Y channel sees it). The page uses it only when none
-  of the twelve variants passes every test with its tints, and says so. "Use the tints anyway" puts them
-  back.
+  module is decided last, so it falls to the error correction and comes out at random. A plain code with a
+  blank box half its width fails the grainy-camera test; at 40 % it passes.
+- **Small dots in flat areas that need them** (`src/core/render.js`, the screen). Black and white stand the
+  grain best, as half of it is cut off at the end of the scale; a photo's colours have no such end. So a flat
+  area in colour gets a few small dots, its own deep colour on a pale area and its pale tint on a dark one, to
+  give the reader a dark and a light to go by. They draw nothing of the picture and change nothing in the code:
+  each stands at the corner where four like modules meet, away from their centres, where a reader looks, in
+  rows at 45 degrees as a printer's screen has. Whether a code needs them is worked out beforehand
+  (`src/core/grain.js`): the codewords the grain is expected to spoil in its worst block, against what that block
+  can repair. Under 1, all 83 codes tried were read; over 1.2, one of 104 was. A switch turns the dots off.
+- **The safe look**, when the dots are off or not enough: the same colours, no tints, and the dark modules
+  close to black (Rec. 601 luma 25 at most, as a camera's Y channel sees it). The page says when it is used, and
+  "Use the tints anyway" puts them back.
 
-On the grapes, all three looks pass six of six with their tints. On a portrait with large plain areas,
-Poster needs the safe look and Portrait finds tinted variants that pass.
+Measured on eight photos, three framings each (23 Dec 2026): in Poster, the best-looking variant passed every
+scan test in 3 to 7 of 24 cases at 81 to 137 modules without dots, and in all 24 with them where the sum
+or the scan test asks for them. Graphic and Portrait pass without.
 
 ## Design
 
@@ -87,12 +96,12 @@ dialogs) is in `src/ui/kit.js`.
 
 ```sh
 npm install
-npm test            # 61 tests: the engine, photos (determinism, colours, grain, read-back through
-                    # simulated grain), exports, batch, link check, payloads, ScanLab, labels
+npm test            # 71 tests: the engine, photos (determinism, colours, framing, grain and dots, read-back
+                    # through simulated grain), exports, batch, link check, payloads, ScanLab, labels
 npm run build       # dist/ (the web app) and dist/single/tessera.html (one offline file)
 PLAYWRIGHT=<path to a playwright package> npm run e2e   # if playwright is not installed here
-                    # Chromium, 19 steps: the photo code is byte for byte what Node draws from the same
-                    # pixels; the safe look; words, a logo, styles, the recipe, the PNG, a batch, ScanLab
+                    # Chromium, 21 steps: the photo code is byte for byte what Node draws from the same
+                    # pixels; its framing, its dots and the safe look; words, a logo, styles, the recipe, the PNG, a batch, ScanLab
                     # and the report, the single file from disk, a phone's layout
 ```
 

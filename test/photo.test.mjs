@@ -169,3 +169,13 @@ function blurTwiceForTest(n, a) {
   }
   return cur;
 }
+
+test('a shaded portrait is called a long link only when the link is long', async () => {
+  const { autoVersion } = await import('../src/core/code.js');
+  const S = 384, data = new Uint8ClampedArray(S * S * 4);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const i = (y * S + x) * 4, v = 40 + 170 * (x / S) + 30 * Math.sin(y / 20); data[i] = v; data[i + 1] = v * 0.9; data[i + 2] = v * 0.8; data[i + 3] = 255; }
+  const picture = photoPicture({ data, width: S, height: S }, { look: 'portrait' });
+  const ordinary = autoVersion('https://github.com/NickCason/tessera', { picture });
+  assert.deepEqual([ordinary.version, ordinary.longLink], [16, false]);
+  assert.equal(autoVersion('https://example.com/' + 'a'.repeat(400), { picture }).longLink, true);
+});

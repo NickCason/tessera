@@ -6,6 +6,7 @@
 // - circuit pads and traces, like a circuit board; chamfered finders
 // - dots    separate round dots
 // - squares classic square modules (for engraving and label printers)
+// A photo's wide flat patches may have a screen of small dots (see screen below).
 // Colours come from the picture: a module in the mark's blue shapes blue, in its orange shapes orange,
 // any other dark module in the ink. Solid shapes fills the light modules inside the picture's shapes with
 // a pale tint of their colour. Reversed swaps paper and ink: light modules on black.
@@ -28,9 +29,9 @@ export function tintOf(hex, paper = '#FFFFFF') {
 // code: { size, modules, dark? }; cls: per module 0 (ink) or an index into look.colors.
 // look: { colors, tintBase?, ink, ring, pupils: [top left, top right, bottom left], paper }.
 // Returns { W, H, paper, ink, layers: [{ fill, rule, shapes, role }] } (H = W until a frame is added;
-// role: tint, module, finder, or a frame's band and knockout) with shapes
+// role: tint, module, screen, finder, or a frame's band and knockout) with shapes
 // { t: 'circle', cx, cy, r } | { t: 'rect', x, y, w, h } | { t: 'rrect', x, y, w, h, r } | { t: 'poly', pts }.
-export function scene(code, cls, look, { border = 4, style = 'liquid', solid = false, draft = false } = {}) {
+export function scene(code, cls, look, { border = 4, style = 'liquid', solid = false, draft = false, screen = false } = {}) {
   const n = code.size, W = n + 2 * border;
   const at = (r, c) => r >= 0 && c >= 0 && r < n && c < n && code.modules[r * n + c] === 1 && !isFinder(n, r, c);
   const layers = [];
@@ -105,6 +106,7 @@ export function scene(code, cls, look, { border = 4, style = 'liquid', solid = f
   const rule = style === 'molten' ? 'evenodd' : 'nonzero';
   for (let k = 1; k < per.length; k++) if (per[k].length) layers.push({ fill: look.colors[k], rule, shapes: per[k], role: 'module' });
   if (per[0].length) layers.push({ fill: look.ink, rule, shapes: per[0], role: 'module' });
+  if (screen && SCREENED.includes(style)) layers.push(...screenDots(code, cls, look, border));
   // the finders
   [[0, 0], [0, n - 7], [n - 7, 0]].forEach(([r0, c0], i) => {
     const x = border + c0, y = border + r0;
@@ -120,6 +122,42 @@ export function scene(code, cls, look, { border = 4, style = 'liquid', solid = f
     }
   });
   return { W, H: W, paper: look.paper, ink: look.ink, layers };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The screen
+//
+// A reader tells dark from light by the darkest and the lightest it finds nearby (grain.js). In a photo's wide
+// flat patch there is one kind only, so all it finds is the camera's grain, and the patch reads as noise. A
+// small dot gives it something to go by: the patch's own deep colour on a pale one, its pale tint on a dark one.
+// The dots draw nothing of the picture and change nothing in the code: each sits at the corner four like
+// modules share, as far as can be from their centres, where a reader looks. They stand as a printer's screen
+// does, in rows at 45 degrees, the angle an eye notices least, and only in patches: where fewer than half of
+// the 2 x 2 blocks within REACH have a dark and a light module already.
+export const SCREENED = ['squares', 'liquid', 'molten'];   // (the other styles leave gaps between modules)
+export const DOT = 0.28;                                   // a dot's radius, in modules
+const REACH = 5;
+function screenDots(code, cls, look, border) {
+  const n = code.size, m = code.modules, N = n - 1, W = n;
+  const corner = (r, c) => (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8);
+  // S: running sums of the 2 x 2 blocks that are all of one kind (a block by its top left module)
+  const flat = new Uint8Array(N * N), S = new Int32Array(W * W);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const p = r * n + c, k = m[p];
+    flat[r * N + c] = m[p + 1] === k && m[p + n] === k && m[p + n + 1] === k && !corner(r, c) && !corner(r, c + 1) && !corner(r + 1, c) && !corner(r + 1, c + 1) ? 1 : 0;
+    S[(r + 1) * W + c + 1] = flat[r * N + c] + S[r * W + c + 1] + S[(r + 1) * W + c] - S[r * W + c];
+  }
+  const by = new Map();
+  for (let r = 0; r < N; r += 2) for (let c = r % 4; c < N; c += 4) {
+    if (!flat[r * N + c]) continue;
+    const r0 = Math.max(0, r - REACH), c0 = Math.max(0, c - REACH), r1 = Math.min(N, r + REACH + 1), c1 = Math.min(N, c + REACH + 1);
+    const like = S[r1 * W + c1] - S[r0 * W + c1] - S[r1 * W + c0] + S[r0 * W + c0];
+    if (2 * like <= (r1 - r0) * (c1 - c0)) continue;
+    const p = r * n + c, k = cls[p], fill = m[p] ? (k && look.light && look.light[k]) || look.paper : (k && look.colors[k]) || look.ink;
+    if (!by.has(fill)) by.set(fill, []);
+    by.get(fill).push({ t: 'circle', cx: border + c + 1, cy: border + r + 1, r: DOT });
+  }
+  return [...by].map(([fill, shapes]) => ({ fill, rule: 'nonzero', shapes, role: 'screen' }));
 }
 
 // A square with its corners cut, as a polygon.
@@ -280,8 +318,8 @@ export function toSVG(sc, { px = 10, title = '' } = {}) {
 }
 
 // The scene as SVG, in the liquid look unless another is asked for (kept under its old name for callers).
-export function heroSVG(code, cls, look, { border = 4, px = 10, title = '', solid = false, style = 'liquid', draft = false } = {}) {
-  return toSVG(scene(code, cls, look, { border, style, solid, draft }), { px, title });
+export function heroSVG(code, cls, look, { border = 4, px = 10, title = '', solid = false, style = 'liquid', draft = false, screen = false } = {}) {
+  return toSVG(scene(code, cls, look, { border, style, solid, draft, screen }), { px, title });
 }
 
 function escapeXml(s) {

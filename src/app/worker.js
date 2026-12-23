@@ -2,7 +2,8 @@
 //   plan     the recommended density, the one used, the densities offered as tiles, the picture's look;
 //   tile     a quick code (variant 0) for each tile;
 //   variant  each code of the variant pool (the gallery), and, as the best so far improves, a code;
-//   code     the code to show: the best-looking of the pool, or the variant asked for;
+//   code     the code to show: the best-looking of the pool, or the variant asked for; for a photo, grain says
+//            whether a grainy camera would read it (core/grain.js);
 //   done     with the pool ranked by likeness, so the page can fall back to the next best if the best
 //            fails a scan test.
 // Keep looking and Shuffle (deep): more variants as well as the pool (the twelve best so far), with
@@ -14,6 +15,7 @@ import { encodeVariant, traceVariant, autoVersion, tileVersions, MARK, MARK_LOOK
 import { pictureFromPixels } from '../core/picture.js';
 import { photoPicture } from '../core/photo.js';
 import { composePicture } from '../core/compose.js';
+import { grainRisk } from '../core/grain.js';
 
 // An image of your own: its pixels, and the picture each engine makes of them (built when first asked).
 let pixels = null, imageOpts = null, imageId = 0, latest = 0;
@@ -53,6 +55,8 @@ function memo(key) {
   encode.put = (v, c) => m.set(`${v}|${c.variant}`, c);            // a code made outside the cache
   return encode;
 }
+// How a photo's tints stand up to a grainy camera (0 for a picture that has none).
+const grainOf = (c, look) => (look.light ? grainRisk(c, look) : 0);
 // Better-looking first; ties to the lower variant number.
 const better = (a, b) => a.likeness > b.likeness || (a.likeness === b.likeness && a.variant < b.variant);
 
@@ -120,7 +124,7 @@ self.onmessage = async (e) => {
     const P = pictureFor(m.picture, m.engine || ENGINE);
     if (!P) return;
     const opts = { mode: m.mode, picture: P.pic, ecl };
-    await deep(m, m.version, opts, memo(`${m.text}\u0000${m.mode}\u0000${ecl}\u0000${P.key}`));
+    await deep(m, m.version, opts, memo(`${m.text}\u0000${m.mode}\u0000${ecl}\u0000${P.key}`), P.look);
     return;
   }
   if (m.type !== 'make') return;
@@ -142,7 +146,7 @@ self.onmessage = async (e) => {
       await tick();
       if (latest !== id) return;
     }
-    if (m.deep) { await deep(m, ver, opts, encode); return; }
+    if (m.deep) { await deep(m, ver, opts, encode, P.look); return; }
     // The pool: the gallery's variants. In "best" mode the best so far is shown as it improves.
     const codes = [];
     let best = null;
@@ -150,11 +154,11 @@ self.onmessage = async (e) => {
       const c = encode(text, ver, k, opts);
       codes.push(c);
       post({ type: 'variant', id, code: summary(c) });
-      if (variant === 'best' && (!best || c.likeness > best.likeness)) { best = c; post({ type: 'code', id, code: summary(c), tried: codes.length, of: pool.length }); }
+      if (variant === 'best' && (!best || c.likeness > best.likeness)) { best = c; post({ type: 'code', id, code: summary(c), grain: grainOf(c, P.look), tried: codes.length, of: pool.length }); }
       await tick();
       if (latest !== id) return;
     }
-    if (variant !== 'best') post({ type: 'code', id, code: summary(encode(text, ver, Number(variant), opts)), tried: 1, of: 1 });
+    if (variant !== 'best') { const c = encode(text, ver, Number(variant), opts); post({ type: 'code', id, code: summary(c), grain: grainOf(c, P.look), tried: 1, of: 1 }); }
     const ranked = variant === 'best' ? codes.slice().sort((a, b) => b.likeness - a.likeness || pool.indexOf(a.variant) - pool.indexOf(b.variant)).map(summary) : null;
     post({ type: 'done', id, ranked });
   } catch (err) {
@@ -170,7 +174,7 @@ self.onmessage = async (e) => {
 //   deep.quiet           the background search: the pool is not sent again, a better code comes as
 //                        'better' (the page reads it before showing it) and the end as 'searched'
 // A newer request stops a search between codes.
-async function deep(m, ver, opts, encode) {
+async function deep(m, ver, opts, encode, look) {
   const { id, text, pool } = m, d = m.deep, inPool = new Set(pool), top = [];
   const list = d.more ? d.more.filter((k) => !inPool.has(k)) : null;
   const order = list || [];
@@ -185,12 +189,12 @@ async function deep(m, ver, opts, encode) {
   };
   for (const k of pool) { const c = encode(text, ver, k, opts); keep(c); if (!d.quiet) post({ type: 'variant', id, code: summary(c) }); }
   let shown = top[0];
-  if (!d.quiet) post({ type: 'code', id, code: summary(shown), tried: seen, of });
+  if (!d.quiet) post({ type: 'code', id, code: summary(shown), grain: grainOf(shown, look), tried: seen, of });
   for (let n = 0; n < order.length; n++) {
     const c = encodeVariant(text, ver, order[n], opts);
     keep(c);
     const tried = seen + n + 1;
-    if (top[0] !== shown) { shown = top[0]; post({ type: d.quiet ? 'better' : 'code', id, code: summary(shown), tried, of }); }
+    if (top[0] !== shown) { shown = top[0]; post({ type: d.quiet ? 'better' : 'code', id, code: summary(shown), grain: grainOf(shown, look), tried, of }); }
     else if (tried % 10 === 0) post({ type: 'progress', id, tried, of, quiet: !!d.quiet });
     await tick();
     if (latest !== id) return;
@@ -212,7 +216,7 @@ function rank(m) {
     if (!auto) { post({ type: 'ranked', id, none: true }); return; }
     const codes = m.pool.map((k) => encodeVariant(text, auto.version, k, opts));
     const ranked = codes.slice().sort((a, b) => b.likeness - a.likeness || m.pool.indexOf(a.variant) - m.pool.indexOf(b.variant)).map(summary);
-    post({ type: 'ranked', id, look: P.look, ranked, longLink: auto.longLink });
+    post({ type: 'ranked', id, look: P.look, ranked, grain: grainOf(ranked[0], P.look), longLink: auto.longLink });
   } catch (err) {
     post({ type: 'ranked', id, error: String((err && err.message) || err) });
   }

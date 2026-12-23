@@ -19,10 +19,11 @@
 //     noise on it is read as noise (the scan test's grainy camera shows it; a plain code with a blank box
 //     half its width fails the same way).
 //   6 safe: the same colours with no tints and the dark modules close to black (Rec. 601 luma 25 at most, as a
-//     camera's Y channel sees it). Tints of different lightness side by side in a big light area read as noise
-//     under grain, and so do dark colours of different lightness: near black, a camera's noise is half
-//     clipped away, as it is on pure black. The page draws a photo safe only when none of its variants
-//     passes every test tinted. (At 60, codes of 137 modules and more often had no variant that passed.)
+//     camera's Y channel sees it). In a big flat area the camera's grain is all the contrast a reader finds
+//     (grain.js); on paper white and near black half of it is cut off at the end of the scale, so they stand
+//     it better than tints and deep colours do. The page first gives such areas a few small dots, which keep
+//     the colours (render.js, the screen); it draws a photo safe only when those are turned off or not
+//     enough. (At 60, codes of 137 modules and more often had no variant that passed.)
 // Plain arithmetic only: the same pixels give the same code anywhere (two browsers may decode a JPEG a
 // little differently; the pixels are what count).
 import { priorities } from './mark.js';

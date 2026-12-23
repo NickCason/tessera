@@ -3,7 +3,7 @@
 // Densities and variants are tiles, each drawn and read back as it appears.
 import { icon, mount, toast, uploadFiles, countTo, openDialog, closeDialog, busy } from '../ui/kit.js';
 import SAMPLE_PHOTO from './sample-photo.js';
-import { toSVG } from '../core/render.js';
+import { toSVG, SCREENED } from '../core/render.js';
 import { oneColour } from '../core/frame.js';
 import { MAKE, drawLabel } from './files.js';
 import { prepare, drawRipple, videoType, recordReveal } from './ripple.js';
@@ -17,6 +17,8 @@ import { mockup, MOCKUPS } from '../core/mockups.js';
 import { layout, ECL } from '../core/qart.js';
 import { normaliseLink, codeId, printCm, fileStem, SETTINGS, MARK_LOOK, NIGHT, midnight, ENGINE } from '../core/code.js';
 import { MARK_SVG, SHAPES, markBox } from '../core/mark.js';
+import { GRAINY } from '../core/grain.js';
+import { PLAIN, ZOOM_MAX, fitFraming, squareOf, adjust, isPlain, framingText, framingFrom } from '../core/framing.js';
 import { rasterize, decode, readerBytes } from './check.js';
 import { CONDITIONS, LEVELS, scanScene, readScene, startScanWorker } from './scantest.js';
 import { cameraAvailable, cameraScan } from './camera.js';
@@ -68,6 +70,12 @@ const state = {
   frame: 'none', printMm: 'min',
   engine: ENGINE,                // the engine a recipe asked for; this page's own otherwise
   deep: null,                    // after Keep looking: { searched, key }; the pool is then the twelve best
+  dots: true,                    // a photo's flat areas may have a screen of small dots, where they need it to read
+  // How a photo's tints were settled, once one way did not read: null, not yet; as 'dots', kept by the dots;
+  // 'off', dropped (nothing read with them); 'on', kept although a test failed, as asked. Settled for one link,
+  // picture and style (key), so every variant of them is drawn alike, and the recipe says which.
+  tints: null,
+  asMade: false,                 // a recipe that says nothing of its tints: drawn as it was, without dots
 };
 let seq = 0;
 let cur = null;               // the request on screen
@@ -104,6 +112,11 @@ const lookNow = () => {
   const l = inverted() ? midnight(base) : base;
   return state.one ? oneColour(l) : l;
 };
+// The screen of dots (core/render.js): for a photo drawn with its tints. Plain ink on paper reads without it.
+const canScreen = () => cur.kind === 'photo' && !!cur.look.light && !cur.safe && !state.one && !inverted() && SCREENED.includes(state.style);
+const screened = () => !!cur.dots && canScreen();
+const mayScreen = () => state.dots && !cur.asMade && !cur.tintsAnyway && !cur.dots && canScreen();
+const settleTints = (as) => { state.tints = { key: cur.tintsKey, as }; cur.dots = as === 'dots'; cur.safe = as === 'off'; cur.tintsAnyway = as === 'on'; };
 const GROUND = NIGHT;                                   // On black's ground
 const modulesOf = (v) => 4 * v + 17;
 // A code as the page draws it: the style, the colours, and (frame: true, for the code itself, not the
@@ -115,10 +128,10 @@ const memoOf = (code) => { let m = sceneMemo.get(code); if (!m) { m = new Map();
 const keep = (memo, key, sc) => { memo.delete(key); if (memo.size >= 6) memo.delete(memo.keys().next().value); memo.set(key, sc); };
 // everything a scene depends on, as the page is now
 function sceneSpec(code, { border = BORDER, draft = false, frame = false } = {}) {
-  const look = lookNow(), solid = solidOn() && !state.one;
+  const look = lookNow(), solid = solidOn() && !state.one, screen = screened();
   const band = frame && state.frame === 'band', ground = frame && state.bg === 'midnight';
-  const key = JSON.stringify([state.style, solid, draft, border, frame ? [state.frame, band ? ui.caption.value : '', ground] : 0, look]);
-  return { key, look, opts: { border, style: state.style, solid, draft }, frame: frame ? { band, caption: ui.caption.value, ground: ground ? GROUND : null } : null };
+  const key = JSON.stringify([state.style, solid, draft, border, screen, frame ? [state.frame, band ? ui.caption.value : '', ground] : 0, look]);
+  return { key, look, opts: { border, style: state.style, solid, draft, screen }, frame: frame ? { band, caption: ui.caption.value, ground: ground ? GROUND : null } : null };
 }
 const sceneFromSpec = (code, spec) => drawLabel({ code, look: spec.look, opts: spec.opts, frame: spec.frame });
 function sceneOf(code, opts = {}) {
@@ -344,31 +357,124 @@ async function loadPhoto(file) {
     return;
   } finally { if (file) URL.revokeObjectURL(src); }
   if (file) photoStanding = null;
-  const S = 384, canvas = document.createElement('canvas');
-  canvas.width = canvas.height = S;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, S, S);
-  const w = img.naturalWidth || S, h = img.naturalHeight || S, side = Math.min(w, h);
-  // A big photo (a phone's 12 or 48 megapixels) is shrunk off the page first: drawn straight from the
-  // decoded image, the page would stop for as long as the shrinking takes.
-  let src2 = img, sw = w, sh = h;
+  const w = img.naturalWidth || 384, h = img.naturalHeight || 384;
+  let from = { image: img, w, h };
+  // A big photo (a phone's 12 or 48 megapixels) is shrunk off the page first: drawn straight from the decoded
+  // image, the page would stop for as long as the shrinking takes. What is kept is fine enough to zoom into.
   if (file && w * h > 4e6 && typeof createImageBitmap === 'function') {
     try {
-      const k = 1024 / Math.max(w, h);
+      const k = 1600 / Math.max(w, h);
       const bmp = await createImageBitmap(file, { resizeWidth: Math.round(w * k), resizeHeight: Math.round(h * k), resizeQuality: 'high' });
       if (id !== photo.pending) { bmp.close(); return; }
-      if ((bmp.width >= bmp.height) === (w >= h)) { src2 = bmp; sw = bmp.width; sh = bmp.height; } else bmp.close();   // turned: the plain way
+      if ((bmp.width >= bmp.height) === (w >= h)) from = { image: bmp, w: bmp.width, h: bmp.height }; else bmp.close();   // turned: the plain way
     } catch { /* this browser cannot: drawn from the image as before */ }
   }
-  const s2 = Math.min(sw, sh);
-  ctx.drawImage(src2, (sw - s2) / 2, (sh - s2) / 2, s2, s2, 0, 0, S, S);
-  if (src2 !== img) src2.close();
-  const px = ctx.getImageData(0, 0, S, S);
   if (id !== photo.pending) return;
+  photo.from = from;
+  framePhoto();
+}
+// The photo as it is framed (core/framing.js), at 384 x 384: the pixels the worker draws from.
+let framing = { ...PLAIN };
+function framePhoto() {
+  clearTimeout(frameTimer);
+  if (!photo.from) return;
+  const { image, w, h } = photo.from, S = 384;
+  framing = fitFraming(framing, w, h);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true }), q = squareOf(framing, w, h);
+  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, S, S);
+  ctx.drawImage(image, q.sx, q.sy, q.side, q.side, 0, 0, S, S);
+  const px = ctx.getImageData(0, 0, S, S);
+  if (!isPlain(framing)) { adjust(px.data, framing); ctx.putImageData(px, 0, 0); }
+  photo.framed = framingText(framing);
+  photo.ready = false;
   photo.url = canvas.toDataURL('image/jpeg', 0.85);
   photo.pixels = { data: px.data, width: S, height: S };
-  worker.postMessage({ type: 'photo', id, pixels: photo.pixels });
+  worker.postMessage({ type: 'photo', id: ++photo.pending, pixels: photo.pixels });
+  showFraming();
 }
+
+// The framing control: the photo's square as the code will take it, the code's three corners drawn on it at
+// their size, so what they will cover is seen. It follows the hand at once; the code is drawn again when the
+// hand rests.
+const crop = $('crop'), FRAME = { z: $('frZoom'), light: $('frLight'), contrast: $('frContrast'), colour: $('frColour') };
+let frameTimer = 0, cropFrame = 0;
+const signed = (v) => (v > 0 ? `+${v}` : v < 0 ? `\u2212${-v}` : '0');
+function showFraming() {
+  for (const [k, el] of Object.entries(FRAME)) {
+    if (Number(el.value) !== framing[k]) el.value = String(framing[k]);
+    const words = k === 'z' ? `${Math.round(framing.z * 100) / 100}×` : signed(framing[k]);
+    $(`${el.id}Out`).textContent = words;
+    el.setAttribute('aria-valuetext', words);
+  }
+  $('frameReset').disabled = isPlain(framing);
+  if (!cropFrame) cropFrame = requestAnimationFrame(() => { cropFrame = 0; drawCrop(); });
+}
+function drawCrop() {
+  if (!photo.from || !crop.clientWidth) return;
+  const { image, w, h } = photo.from, S = Math.round(crop.clientWidth * Math.min(2, window.devicePixelRatio || 1));
+  if (crop.width !== S) crop.width = crop.height = S;
+  const ctx = crop.getContext('2d', { willReadFrequently: true }), q = squareOf(framing, w, h);
+  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, S, S);
+  ctx.drawImage(image, q.sx, q.sy, q.side, q.side, 0, 0, S, S);
+  if (framing.light || framing.contrast || framing.colour) { const px = ctx.getImageData(0, 0, S, S); adjust(px.data, framing); ctx.putImageData(px, 0, 0); }
+  const n = cur && cur.code ? cur.code.size : 81, m = S / n;       // one module of the code, here
+  for (const [r, c] of [[0, 0], [0, n - 7], [n - 7, 0]]) {
+    ctx.fillStyle = '#FFFFFF'; ctx.fillRect((c ? c - 1 : 0) * m, (r ? r - 1 : 0) * m, 8 * m, 8 * m);
+    ctx.fillStyle = '#000000'; ctx.fillRect(c * m, r * m, 7 * m, 7 * m);
+    ctx.fillStyle = '#FFFFFF'; ctx.fillRect((c + 1) * m, (r + 1) * m, 5 * m, 5 * m);
+    ctx.fillStyle = '#000000'; ctx.fillRect((c + 2) * m, (r + 2) * m, 3 * m, 3 * m);
+  }
+}
+function setFraming(change) {
+  if (!photo.from) return;
+  framing = fitFraming({ ...framing, ...change }, photo.from.w, photo.from.h);
+  showFraming();
+  clearTimeout(frameTimer);
+  frameTimer = setTimeout(() => {
+    if (photo.framed === framingText(framing)) return;           // back where it was: nothing to draw
+    state.engine = ENGINE; state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = '';
+    framePhoto();
+  }, 260);
+}
+// moved by (dx, dy) of the crop's own width: the picture goes with the hand
+const moveFraming = (dx, dy) => { const { w, h } = photo.from, side = Math.min(w, h) / framing.z; setFraming({ x: framing.x - (dx * side) / w, y: framing.y - (dy * side) / h }); };
+// zoomed by k about a point of the crop (0..1 each way), which stays under the finger
+function zoomFraming(k, px = 0.5, py = 0.5) {
+  const { w, h } = photo.from, z = Math.min(ZOOM_MAX, Math.max(1, framing.z * k)), a = Math.min(w, h) / framing.z, b = Math.min(w, h) / z;
+  setFraming({ z, x: framing.x + ((px - 0.5) * (a - b)) / w, y: framing.y + ((py - 0.5) * (a - b)) / h });
+}
+const held = new Map();                                            // the pointers down on it: one drags, two pinch
+const cropAt = (e) => { const r = crop.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
+crop.addEventListener('pointerdown', (e) => {
+  if (!photo.from || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  crop.setPointerCapture(e.pointerId);
+  held.set(e.pointerId, cropAt(e));
+  crop.classList.add('is-held');
+});
+crop.addEventListener('pointermove', (e) => {
+  const was = held.get(e.pointerId);
+  if (!was) return;
+  const now = cropAt(e), other = [...held].find(([id]) => id !== e.pointerId);
+  if (other) {
+    const o = other[1], d0 = Math.hypot(was.x - o.x, was.y - o.y), d1 = Math.hypot(now.x - o.x, now.y - o.y);
+    if (d0 > 0.02) zoomFraming(d1 / d0, (now.x + o.x) / 2, (now.y + o.y) / 2);
+    moveFraming((now.x - was.x) / 2, (now.y - was.y) / 2);
+  } else moveFraming(now.x - was.x, now.y - was.y);
+  held.set(e.pointerId, now);
+});
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) crop.addEventListener(t, (e) => { held.delete(e.pointerId); if (!held.size) crop.classList.remove('is-held'); });
+// a trackpad's pinch, or the wheel with Ctrl; a plain wheel goes on scrolling the page
+crop.addEventListener('wheel', (e) => { if (!e.ctrlKey || !photo.from) return; e.preventDefault(); const at = cropAt(e); zoomFraming(Math.min(1.25, Math.max(0.8, 1 - e.deltaY / 120)), at.x, at.y); }, { passive: false });
+crop.addEventListener('keydown', (e) => {
+  if (!photo.from || e.altKey || e.ctrlKey || e.metaKey) return;
+  const step = e.shiftKey ? 0.1 : 0.02, go = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+  if (go) moveFraming(...go); else if (e.key === '+' || e.key === '=') zoomFraming(1.1); else if (e.key === '-' || e.key === '_') zoomFraming(1 / 1.1); else return;
+  e.preventDefault();
+});
+for (const [k, el] of Object.entries(FRAME)) el.addEventListener('input', () => setFraming({ [k]: Number(el.value) }));
+$('frameReset').addEventListener('click', () => { setFraming(PLAIN); crop.focus({ preventScroll: true }); });
 function onPhoto(m) {
   if (m.id !== photo.pending) return;
   photo.ready = true;
@@ -407,6 +513,9 @@ function syncPicture() {
   if (k === 'photo') {
     const file = chosen.photo;
     if (file !== photo.file) { loadPhoto(file); return; }
+    // a recipe (or Back) that frames it another way: its pixels are made again first
+    if (photo.from && framingText(fitFraming(framing, photo.from.w, photo.from.h)) !== photo.framed) { framePhoto(); return; }
+    showFraming();
     if (!photo.ready) return;                                  // the photo is on its way; it asks again
   }
   if (needsImage()) {
@@ -504,9 +613,15 @@ function request({ deep = null, keep = null } = {}) {
   // the twelve best of a search belong to the link and picture searched: anything else starts again
   const key = JSON.stringify([text, mode(), ecl(), state.density, spec, state.engine, needsImage() ? own.pending : picKind() === 'photo' ? photo.pending : 0]);
   if (state.deep && state.deep.key !== key) { state.deep = null; state.pool = FIRST_POOL; }
+  const tintsKey = JSON.stringify([key, state.style, state.solid[spec.kind], state.bg, state.one]);
+  if (state.tints && state.tints.key && state.tints.key !== tintsKey) state.tints = null;
+  if (state.tints) state.tints.key = tintsKey;                     // (a recipe's has none yet: it is this one's)
+  const as = state.tints && state.tints.as;
   const before = cur && cur.code ? cur.code.variant : null;
   cur = { id, deepKey: key, text, kind: spec.kind, mode: mode(), ecl: ecl(), plan: null, code: null, look: MARK_LOOK, svg: '', scene: null, W: 0, H: 0, ranked: null, fallback: false, gallery: new Map(), busy: true,
-    shuffled: !!(deep && deep.more), before };
+    shuffled: !!(deep && deep.more), before,
+    tintsKey, dots: as === 'dots', safe: as === 'off', tintsAnyway: as === 'on', asMade: state.asMade };
+  state.asMade = false;
   if (keep) { cur.engaged = true; cur.kept = true; cur.keepBetter = keep.better; }
   const note = picKind() === 'photo' ? photoStanding : needsImage() ? standing : null;
   if (note) setBanner(...note); else setBanner(null);
@@ -607,6 +722,7 @@ function onPlan(m) {
   }
   ui.sizeSel.value = state.density === 'auto' ? 'auto' : String(state.density);
   staleGallery();
+  if (picKind() === 'photo') showFraming();                      // the corners at this density's size
   ui.galleryMeta.textContent = galleryWords();
 }
 // The gallery's tiles stay where they are, dimmed, until a new tile takes each one's place: the panel
@@ -797,7 +913,7 @@ function showCode(base) {
   stopSolve();
   const what = { words: 'words', own: 'your logo', photo: 'a photo', blank: 'nothing yet' }[shownKind()] || 'a picture';
   ui.art.setAttribute('aria-label', `QR code for ${code.text}, drawn as ${what}`);
-  ui.meta.textContent = `${code.size} modules a side, ${code.ecl === 'M' ? 'sturdy' : 'standard'} error correction, ${state.style}${state.bg === 'white' ? '' : state.bg === 'midnight' ? ', on black' : ', reversed'}.`;
+  ui.meta.textContent = `${code.size} modules a side, ${code.ecl === 'M' ? 'sturdy' : 'standard'} error correction, ${state.style}${screened() ? ', small dots in its flat areas' : ''}${state.bg === 'white' ? '' : state.bg === 'midnight' ? ', on black' : ', reversed'}.`;
   ui.meta.title = `Version ${code.version}, mask ${code.mask}, error correction level ${code.ecl}`;
   showBreakable(ui.reads, code.text);
   ui.size.textContent = `${code.size} × ${code.size} modules`;
@@ -836,6 +952,7 @@ function showHeldCode() {
   heldCode = null;
   if (!m || !cur || m.id !== cur.id) return heldShowing;
   codeShownAt = performance.now();
+  if (m.grain > GRAINY && mayScreen()) settleTints('dots');       // too flat for a grainy camera: its dots from the start
   const token = ++heldToken;
   heldShowing = sceneFor(m.code, { frame: true }).then(() => {
     if (token !== heldToken || !cur || m.id !== cur.id) return;
@@ -982,22 +1099,37 @@ async function verify({ allowFallback = false } = {}) {
   ui.art.dataset.scanning = '';
   const invert = inverted();
   // each run in the scan worker; the shown code's rows fill in as each condition is read
-  const run = (code, sc, live) => scanScene(sc, code.text, {
-    paper: lookNow().paper, stop, invert, thumbs: true,
+  const run = (code, sc, live, only = null) => scanScene(sc, code.text, {
+    paper: lookNow().paper, stop, invert, thumbs: true, only,
     onEach: live ? (key, ok, text, thumb) => setRow(key, ok ? 'ok' : 'bad', ok ? 'Read' : 'Failed', thumb) : undefined,
   });
   let res = known || await run(cur.code, cur.scene, true);
   if (known) showRows(known);
   if (!res) return;
   if (res.error) { scanFailed(res); return; }
-  // the next best-looking variants in turn, until one passes all six; null if a newer request stopped it
+  const failedOf = (r) => CONDITIONS.map((c) => c.key).filter((k) => r.results[k] && !r.results[k].ok);
+  // a photo's flat areas may only want their dots (the code itself is the same with them)
+  if (res.passed < res.total && mayScreen()) {
+    cur.dots = true;
+    const sc = await sceneFor(cur.code, { frame: true });
+    if (stop()) return;
+    const r = await run(cur.code, sc, false);
+    if (!r) return;
+    if (r.passed > res.passed) { settleTints('dots'); showCode(cur.code); showRows(r); res = r; } else cur.dots = false;
+  }
+  // the next best-looking variants in turn, until one passes all six; null if a newer request stopped it.
+  // Each is first put to what the best-looking failed: one that fails all of that too is passed over
   const others = async (res) => {
+    const hard = failedOf(res);
     let keep = { code: cur.base, res };
     for (const cand of cur.ranked) {
       if (cand.variant === cur.base.variant) continue;
       ui.variantLine.textContent = `Variant ${cur.code.variant} failed a scan test; trying variant ${cand.variant}`;
       const sc = await sceneFor(cand, { frame: true });
       if (stop()) return null;
+      const quick = await run(cand, sc, false, hard);
+      if (!quick) return null;
+      if (!quick.passed) continue;
       const r = await run(cand, sc, false);
       if (!r) return null;
       if (r.passed > keep.res.passed) keep = { code: cand, res: r };
@@ -1014,7 +1146,7 @@ async function verify({ allowFallback = false } = {}) {
     if (!res) return;
     // a photo with pale tints that no variant reads every way: drawn safe, from the best-looking again
     if (res.passed < res.total && cur.look && cur.look.safe && !cur.safe && !cur.tintsAnyway && !state.one && !inverted()) {
-      cur.safe = true; cur.fallback = false;
+      settleTints('off'); cur.fallback = false;
       ui.variantLine.textContent = 'No variant read every way with pale tints; drawing them without';
       await sceneFor(cur.ranked[0] || cur.base, { frame: true });
       if (stop()) return;
@@ -1100,7 +1232,7 @@ function finish(res) {
   // the notes below are for a code that reads every way: a failure's own banner comes first
   const all = res.passed === res.total;
   if (cur.safe && all) setBanner('info', 'Drawn without its pale tints', 'With them, no variant read every way: a big pale area of mixed tints looks like noise to a grainy camera. The colours are on the dark modules only.',
-    { label: 'Use the tints anyway', run: () => { cur.safe = false; cur.tintsAnyway = true; setBanner(null); redrawThumbs(); restyle(); } });
+    { label: 'Use the tints anyway', run: () => { settleTints('on'); setBanner(null); redrawThumbs(); restyle(); } });
   if (inverted() && all) setBanner('info', 'Reversed: test it on a phone', 'ZXing reads a code turned over, and so do most phone cameras; some older reader apps do not. On black gives the same dark look with a code every reader scans.');
   if (recipeNote) { if (all) setBanner(...recipeNote); recipeNote = null; }
   cur.busy = false;
@@ -1241,7 +1373,7 @@ function placePeek() {
     const r = ui.peek.getBoundingClientRect();
     for (const [x, y] of [[r.left + 6, r.top + 6], [r.right - 6, r.top + 6], [r.left + 6, r.bottom - 6], [r.right - 6, r.bottom - 6], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]]) {
       const el = document.elementsFromPoint(x, y).find((e) => !ui.peek.contains(e) && e !== ui.peek);
-      if (el && el.closest('button, a[href], input, select, textarea, summary, .st-tile, .st-drop, [role="button"], .st-seg__row label')) return true;
+      if (el && el.closest('button, a[href], input, select, textarea, summary, .st-tile, .st-drop, .qr-crop, [role="button"], .st-seg__row label')) return true;
     }
     return false;
   };
@@ -1375,10 +1507,12 @@ for (const r of document.querySelectorAll('input[name="mode"], input[name="ecl"]
 for (const r of document.querySelectorAll('input[name="pic"]')) r.addEventListener('change', () => { state.engine = ENGINE; state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = ''; syncPicture(); });
 for (const r of document.querySelectorAll('input[name="ink"]')) r.addEventListener('change', () => { if (picKind() === 'own') sendOwn(); else request(); });
 for (const r of document.querySelectorAll('input[name="photoLook"]')) r.addEventListener('change', () => { state.variant = 'best'; state.pool = FIRST_POOL; ui.variantNo.value = ''; syncPicture(); });
+$('dotsOn').addEventListener('change', () => { state.dots = $('dotsOn').checked; state.tints = null; newRequestKeepingCode(); });
 // A file chosen or dropped: the picture that uses it is made again.
 $('upFile').addEventListener('change', () => {
   if (!(needsImage() || picKind() === 'photo')) return;
   chosen[slot()] = uploadFiles(ui.upload)[0] || null;
+  if (slot() === 'photo') framing = { ...PLAIN };                // another photo starts from its middle square
   ui.upload._dropped = null;                                     // the zone holds nothing itself: each kind keeps its own
   $('upFile').value = '';
   showChosen();
@@ -1396,7 +1530,7 @@ if (keysBox) {
 document.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
   if (keysBox ? !keysBox.checked : !keysOn()) return;
-  if (e.target.closest && e.target.closest('input, textarea, select, button, a[href], summary, label, [role="button"], [contenteditable="true"]')) return;
+  if (e.target.closest && e.target.closest('input, textarea, select, button, a[href], summary, label, .qr-crop, [role="button"], [contenteditable="true"]')) return;
   if (document.querySelector('dialog[open]')) return;
   const k = e.key.toLowerCase();
   if (k === 's' && !ui.shuffle.disabled) { e.preventDefault(); ui.shuffle.click(); }
@@ -1828,6 +1962,8 @@ function recipeOf() {
   if (kind === 'words' || kind === 'markwords') { p.set('words', ui.words.value); p.set('wc', radio('wordColour')); }
   if (kind === 'own' || kind === 'cobrand' || kind === 'photo' || kind === 'words') p.set('ink', radio('ink'));
   if (kind === 'photo') p.set('pl', photoLook());
+  if (kind === 'photo' && !isPlain(framing)) p.set('fr', framingText(framing));
+  if (kind === 'photo' && (screened() || cur.safe || cur.tintsAnyway)) p.set('tints', cur.safe ? 'off' : cur.tintsAnyway ? 'on' : 'dots');
   p.set('d', state.density === 'auto' ? 'auto' : String(state.density));
   // the best of the first twelve says so; any other code (shuffled, chosen, a fall-back) by its number
   p.set('v', state.variant === 'best' && state.pool === FIRST_POOL && !cur.fallback && !cur.adopted && !cur.kept ? 'best' : String(cur.code.variant));
@@ -1886,6 +2022,11 @@ function applyRecipe(text) {
   if (opened.kind === 'link') ui.link.value = p.get('link'); else fillFields(opened.kind, opened.fields);
   if (!set('pic', p.get('pic') || 'photo')) set('pic', 'photo');
   if (p.has('pl')) set('photoLook', p.get('pl'));
+  framing = framingFrom(p.get('fr'));
+  const tints = ['dots', 'off', 'on'].includes(p.get('tints')) ? p.get('tints') : null;
+  state.tints = tints ? { key: null, as: tints } : null;
+  state.asMade = !tints;
+  state.dots = $('dotsOn').checked = tints !== 'off' && tints !== 'on';
   if (p.has('words')) ui.words.value = p.get('words').slice(0, 40);
   if (p.has('wc')) set('wordColour', p.get('wc'));
   if (p.has('ink')) set('ink', p.get('ink'));
@@ -2033,7 +2174,7 @@ initBatch({
   },
   pictureSpec,
   settings: () => ({
-    style: state.style, bg: state.bg, one: state.one, solid: (kind) => !!state.solid[kind],
+    style: state.style, bg: state.bg, one: state.one, solid: (kind) => !!state.solid[kind], dots: state.dots,
     frame: state.frame, caption: ui.caption.value, printMm: state.printMm, ecl: ecl(), mode: mode(), engine: ENGINE,
     textColor: WORD_COLOURS[radio('wordColour')], ink: inkColour(),
   }),

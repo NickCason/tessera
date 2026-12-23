@@ -2,7 +2,8 @@
 // Run after `npm run build`:  npm run e2e   (PLAYWRIGHT=<path to a playwright package> if not installed here)
 // - every request outside the page's own files fails the test (the page must need no network);
 // - the photo code the page draws is byte for byte the code Node draws from the same pixels;
-// - a photo with big flat pale areas is drawn safe (no tints) when tinted it does not read every way;
+// - a photo with big flat pale areas gets small dots there, and reads in full colour; without them it is drawn
+//   safe (no tints);
 // - words, a logo, styles and backgrounds scan 6 of 6; the recipe makes the same code again;
 // - the PNG reads back as the link; a batch makes a ZIP of codes that read; ScanLab and the quality report.
 // The photos and the logo are drawn by the test itself.
@@ -15,6 +16,7 @@ import { encodeVariant, codeId, SETTINGS } from '../src/core/code.js';
 import { heroSVG } from '../src/core/render.js';
 import { photoPicture } from '../src/core/photo.js';
 import { MAKE } from '../src/app/files.js';
+import { framingFrom, squareOf, adjust } from '../src/core/framing.js';
 import { unzipSync } from 'fflate';
 import { readBarcodes, prepareZXingModule } from 'zxing-wasm/reader';
 
@@ -80,12 +82,12 @@ const pngFile = async (page, name, draw, W = 600, H = 600) => ({ name, mimeType:
   return c.toDataURL('image/png');
 }, [draw.toString(), W, H])).split(',')[1], 'base64') });
 // Node's code for a photo: the best-looking of variants 0..11 at version 16, drawn as the page draws it.
-function nodeSVG(pixels, text, { look = 'poster', ink = '#000000', variant = null, safe = false, style = 'squares' } = {}) {
+function nodeSVG(pixels, text, { look = 'poster', ink = '#000000', variant = null, safe = false, screen = false, style = 'squares' } = {}) {
   const pic = photoPicture(pixels, { look, ink });
   const codes = Array.from({ length: SETTINGS.variants }, (_, k) => encodeVariant(text, 16, k, { mode: 'exact', picture: pic }));
   const best = variant === null ? codes.slice().sort((a, b) => b.likeness - a.likeness || a.variant - b.variant)[0] : codes[variant];
   const lk = safe ? pic.look.safe : pic.look;
-  return { svg: heroSVG(best, best.cls, lk, { border: SETTINGS.border, px: 10, title: `QR code for ${text}`, style, solid: false }), code: best };
+  return { svg: heroSVG(best, best.cls, lk, { border: SETTINGS.border, px: 10, title: `QR code for ${text}`, style, solid: false, screen }), code: best };
 }
 
 const browser = await chromium.launch();
@@ -157,6 +159,49 @@ await step('the PDF and the DXF, made in the drawing worker, are byte for byte w
   await p.close();
 });
 
+await step('framing: a photo moved, zoomed and adjusted draws what Node draws of that square; the recipe keeps it; Reset undoes it', async () => {
+  const p = await ctx.newPage();
+  await p.goto(ORIGIN);
+  await until(p, DRAWN, 'a photo');
+  const plain = await p.textContent('#fId');
+  const recipe = () => new URLSearchParams(new URL(p.url()).hash.slice(1)).get('fr');
+  const settled = (fr) => until(p, (fr) => new URLSearchParams(location.hash.slice(1)).get('fr') === fr, fr);
+  // Node's drawing of the square of the sample (512 x 512) a framing takes, in the variant and with the dots the
+  // page says it has
+  const drawn = async (f) => {
+    const b64 = await p.evaluate(async ([src, q]) => {
+      const img = new Image(); img.src = src; await img.decode();
+      const c = document.createElement('canvas'); c.width = c.height = 384;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, 384, 384);
+      g.drawImage(img, q.sx, q.sy, q.side, q.side, 0, 0, 384, 384);
+      let bin = ''; const d = g.getImageData(0, 0, 384, 384).data; for (let i = 0; i < d.length; i += 8192) bin += String.fromCharCode(...d.subarray(i, i + 8192)); return btoa(bin);
+    }, [SAMPLE, squareOf(f, 512, 512)]);
+    return nodeSVG({ data: adjust(new Uint8ClampedArray(Buffer.from(b64, 'base64')), f), width: 384, height: 384 }, await p.inputValue('#link'),
+      { variant: await variantShown(p), screen: (await p.textContent('#codeMeta')).includes('small dots') }).svg;
+  };
+  await p.fill('#frZoom', '2'); await p.fill('#frLight', '-20'); await p.fill('#frContrast', '10'); await p.fill('#frColour', '-20');
+  await p.focus('#crop'); await p.keyboard.press('ArrowLeft'); await p.keyboard.press('Shift+ArrowUp');
+  await settled('0.49,0.45,2,-20,10,-20');
+  assert.ok(await svgDownload(p) === await drawn(framingFrom(recipe())), 'moved, zoomed, darker');
+  // letters typed on the framing do nothing: they are not the page's shortcuts there
+  const id = await p.textContent('#fId');
+  await p.focus('#crop'); await p.keyboard.press('s'); await p.keyboard.press(']');
+  await p.waitForTimeout(400);
+  assert.ok(await p.textContent('#fId') === id && /^Scans/.test(await p.textContent(CHIP)), 'a letter typed on the framing changed the code');
+  // the recipe, opened elsewhere, frames it the same way
+  const p2 = await ctx.newPage();
+  await p2.goto(p.url());
+  await until(p2, (id) => document.querySelector('#fId').textContent === id, id);
+  assert.equal(await p2.inputValue('#frZoom'), '2');
+  await p2.close();
+  await p.fill('#frLight', '30'); await p.fill('#frContrast', '0');
+  await settled('0.49,0.45,2,30,0,-20');
+  assert.ok(await svgDownload(p) === await drawn(framingFrom(recipe())), 'lighter');
+  await p.click('#frameReset');
+  await until(p, (id) => document.querySelector('#fId').textContent === id && !/fr=/.test(location.hash), plain);
+  await p.close();
+});
+
 await step('the ink colours the Graphic look and the finders, byte for byte as Node draws it', async () => {
   await pick(page, 'ink', 'prussian');
   await until(page, () => document.querySelector('#art svg').outerHTML.includes('#133B5C'));
@@ -166,22 +211,48 @@ await step('the ink colours the Graphic look and the finders, byte for byte as N
   await until(page, () => document.querySelector('#photoNote').textContent.startsWith('Poster'));
 });
 
-await step('a photo with big flat pale areas: tinted, no variant reads every way, so it is drawn safe; the tints can be had back', async () => {
-  // a big pale disc on a pale ground, over a dark band: tinted, none of its twelve variants reads every
-  // way (checked for this link and others); safe, all twelve do
+await step('a photo with big flat pale areas reads in full colour, with small dots; without them it is drawn safe, or with its tints as asked', async () => {
+  // a big pale disc on a pale ground, over a dark band: with plain tints none of its twelve variants reads every
+  // way (checked for this link and others); with the dots, and safe, all twelve do
   const file = await pngFile(page, 'pale.png', (g, W, H) => {
     g.fillStyle = 'rgb(214,226,238)'; g.fillRect(0, 0, W, H);
     g.fillStyle = 'rgb(240,206,184)'; g.beginPath(); g.arc(W * 0.5, H * 0.42, W * 0.4, 0, 2 * Math.PI); g.fill();
     g.fillStyle = 'rgb(30,30,45)'; g.fillRect(0, H * 0.78, W, H * 0.22);
   });
+  const runs = () => page.evaluate(() => Number(document.querySelector('#scanRows').dataset.runs || 0)), before = await runs();
   await page.setInputFiles('#upFile', file);
-  await until(page, () => /Drawn without its pale tints/.test(document.querySelector('#banner').textContent));
+  await until(page, () => /small dots/.test(document.querySelector('#codeMeta').textContent) && /tints=dots/.test(location.hash));
+  assert.equal(await runs(), before + 1, 'tested once: the dots were there from the start');
+  assert.equal(await page.isVisible('#banner'), false);
   assert.ok(!(await page.textContent('#photoNote')).includes('sample'), 'the note no longer speaks of the sample');
   const px = await pixelsIn(page, `data:image/png;base64,${file.buffer.toString('base64')}`);
+  assert.equal(await svgDownload(page), nodeSVG(px, LINK, { screen: true }).svg, 'dots, on the best-looking');
+  // settled for the link and picture: another variant is drawn alike
+  const other = await page.evaluate(() => [...document.querySelectorAll('#gallery input')].find((i) => !i.checked && !i.disabled).value);
+  await page.click(`#gallery label:has(input[value="${other}"])`);
+  await until(page, (v) => document.querySelector('#variantLine').textContent.startsWith(`Variant ${v},`) && /tints=dots/.test(location.hash), other);
+  assert.equal(await svgDownload(page), nodeSVG(px, LINK, { variant: Number(other), screen: true }).svg, 'another variant, with the dots');
+  await page.click('#best');
+  await until(page, () => /[?&]v=best/.test(location.hash));
+  // the dots turned off: no variant reads with its tints, so the pale ones go
+  await page.click('label:has(#dotsOn)');
+  await until(page, () => /Drawn without its pale tints/.test(document.querySelector('#banner').textContent) && /tints=off/.test(location.hash));
   assert.equal(await svgDownload(page), nodeSVG(px, LINK, { safe: true }).svg, 'safe, from the best-looking');
   await page.click('#banner button:has-text("Use the tints anyway")');
-  await until(page, () => !/Drawn without/.test(document.querySelector('#banner').textContent), null, 60000, /^Scans, \d of 6$/);
+  await until(page, () => !/Drawn without/.test(document.querySelector('#banner').textContent) && /tints=on/.test(location.hash), null, 60000, /^Scans, \d of 6$/);
   assert.equal(await svgDownload(page, { asks: true }), nodeSVG(px, LINK, { variant: await variantShown(page) }).svg, 'tinted again, the same variant');
+  // and on again
+  await page.click('label:has(#dotsOn)');
+  await until(page, () => /tints=dots/.test(location.hash));
+});
+
+await step('a recipe draws its photo as it was made: with its dots, or (made before there were dots) without', async () => {
+  const p = await ctx.newPage(), at = (tints) => `${ORIGIN}#tessera=1&ev=3&link=${encodeURIComponent('https://example.com/a')}&pic=photo&ink=key&pl=poster&fr=0.5,0.5,2,0,0,0&d=auto&v=best&s=squares&solid=0${tints}`;
+  await p.goto(at('&tints=dots'));
+  await until(p, () => /small dots/.test(document.querySelector('#codeMeta').textContent));
+  await p.goto('about:blank'); await p.goto(at(''));
+  await until(p, () => /Drawn without its pale tints/.test(document.querySelector('#banner').textContent) && !/small dots/.test(document.querySelector('#codeMeta').textContent));
+  await p.close();
 });
 
 await step('words: the tag drawn in the code and read back; no words, a plain code', async () => {

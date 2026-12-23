@@ -4,7 +4,8 @@
 // with crop marks, and an index (codes.csv). The rows are ranked in a worker of their own, so the page
 // stays free while a batch runs.
 import { zip as zipAsync, zipSync } from 'fflate';
-import { toSVG } from '../core/render.js';
+import { toSVG, SCREENED } from '../core/render.js';
+import { GRAINY } from '../core/grain.js';
 import { SHEETS, STOCK, stockFrom, stockSheetPDF } from '../core/pdf.js';
 import { codeId, printCm, NIGHT, SETTINGS } from '../core/code.js';
 import { parseRows, fileNames, manifestCSV, textOutline, MAX_ROWS } from '../core/batch.js';
@@ -20,7 +21,7 @@ const FIRST_POOL = Array.from({ length: SETTINGS.variants }, (_, k) => k);
 //        labelOfCode(code, { look, opts, frame }), makeFile(type, m), download(blob, name), toast(text) }
 // The files are made in the page's drawing worker (files.js), so the page stays free while a batch is packed.
 // prime(worker) hands a new worker the page's photo or logo, so "The picture above" draws the same picture.
-// settings(): { style, bg ('white', 'midnight', 'inverted'), one, solid(kind), frame, caption, printMm ('min' or mm), ecl, mode }
+// settings(): { style, bg ('white', 'midnight', 'inverted'), one, solid(kind), dots, frame, caption, printMm ('min' or mm), ecl, mode }
 export function initBatch(env) {
   const ui = {
     rows: $('batchRows'), count: $('batchCount'), load: $('batchLoad'), file: $('batchFile'), make: $('batchMake'), stop: $('batchStop'),
@@ -169,26 +170,36 @@ export function initBatch(env) {
       const look = env.styleLook(res.look);
       const solid = s.solid(res.kind) && !s.one;
       const caption = captionFrom === 'tag' && r.tag ? r.tag : s.caption;
-      const drawn = { look, opts: { border: SETTINGS.border, style: s.style, solid }, frame: { band: s.frame === 'band', caption, ground: s.bg === 'midnight' ? NIGHT : null } };
-      const build = (code) => env.buildScene(code, drawn.look, drawn.opts, drawn.frame);
+      const drawn = (screen) => ({ look, opts: { border: SETTINGS.border, style: s.style, solid, screen }, frame: { band: s.frame === 'band', caption, ground: s.bg === 'midnight' ? NIGHT : null } });
+      // a photo's flat areas have their dots where they need them, as on the page (core/grain.js can tell; the scan test has the last word)
+      const may = s.dots && res.kind === 'photo' && !!look.light && SCREENED.includes(s.style);
+      let screen = may && res.grain > GRAINY;
       setChip(el.chip, 'info', 'Scan testing');
       let best = null;
-      for (const cand of res.ranked) {
-        const sc = await build(cand);
-        const svg = toSVG(sc, { px: 10, title: `QR code for ${r.link}` });
-        // read in the scan worker, as the page's own code is (the same results as the SVG path, off the page)
+      // read in the scan worker, as the page's own code is (the same results as the SVG path, off the page)
+      const tried = async (cand, screen) => {
+        const d = drawn(screen), sc = await env.buildScene(cand, d.look, d.opts, d.frame);
         const test = await scanScene(sc, cand.text, { paper: sc.paper, invert: s.bg === 'inverted', stop: () => stopped });
-        if (!test) break;
-        if (!best || test.passed > best.test.passed) best = { code: cand, sc, svg, test };
-        if (test.passed === test.total) break;
+        return test && { code: cand, sc, drawn: d, test };
+      };
+      for (const cand of res.ranked) {
+        let t = await tried(cand, screen);
+        if (t && t.test.passed < t.test.total && may && !screen) {
+          const d = await tried(cand, true);
+          if (d && d.test.passed > t.test.passed) { t = d; screen = true; }
+        }
+        if (!t) break;
+        if (!best || t.test.passed > best.test.passed) best = t;
+        if (t.test.passed === t.test.total) break;
       }
+      if (best) best.svg = toSVG(best.sc, { px: 10, title: `QR code for ${r.link}` });
       if (!best) break;                                           // stopped mid-test
       const ok = best.test.passed === best.test.total;
       const core = best.test.results.close.ok && best.test.results.print.ok;
       const png = await pngOf(best.svg, best.sc);
       el.img.src = png.thumb; el.img.classList.remove('qr-seen--slot'); el.img.alt = `Code for ${r.tag || r.link}`;
       setChip(el.chip, ok ? 'ok' : core ? 'warn' : 'bad', `${best.test.passed} of ${best.test.total}`);
-      made.push({ row: r, name: names[i], ...best, label: env.labelOfCode(best.code, drawn), png: png.bytes, check: checks[i].issues.filter((x) => x.level !== 'info').map((x) => x.title).join('; ') });
+      made.push({ row: r, name: names[i], ...best, label: env.labelOfCode(best.code, best.drawn), png: png.bytes, check: checks[i].issues.filter((x) => x.level !== 'info').map((x) => x.title).join('; ') });
     }
     // every label at one width: the one chosen, or wider where a code needs it to read well
     const widthMm = Math.max(s.printMm === 'min' ? 0 : s.printMm, ...made.map((m) => (printCm(m.code) * 10 * m.sc.W) / (m.code.size + 2 * SETTINGS.border)));

@@ -123,6 +123,23 @@
         </div>
       </div>
       <div class="st-stack" id="photoBox">
+        <div class="st-stack" role="group" aria-labelledby="frameLabel">
+          <span class="st-legend" id="frameLabel">The part of the photo the code draws</span>
+          <p class="st-field__hint" id="frameHint">Drag it to move the photo. The three squares are the code's corners: keep faces and names clear of them.</p>
+          <div class="qr-frame">
+            <canvas class="qr-crop" id="crop" width="400" height="400" tabindex="0" role="application" aria-roledescription="photo framing"
+              aria-label="The part of the photo the code draws. Drag to move it, or use the arrow keys; plus and minus zoom."></canvas>
+            <div class="qr-frame__side">
+              <button class="st-btn st-btn--small st-btn--quiet" id="frameReset" data-i="history" disabled>Reset</button>
+            </div>
+          </div>
+          <div class="st-ranges">
+            <label class="st-range"><span class="st-field__label">Zoom</span><output id="frZoomOut">1×</output><input type="range" id="frZoom" min="1" max="4" step="0.05" value="1"></label>
+            <label class="st-range"><span class="st-field__label">Light</span><output id="frLightOut">0</output><input type="range" id="frLight" min="-100" max="100" step="5" value="0"></label>
+            <label class="st-range"><span class="st-field__label">Contrast</span><output id="frContrastOut">0</output><input type="range" id="frContrast" min="-100" max="100" step="5" value="0"></label>
+            <label class="st-range"><span class="st-field__label">Colour</span><output id="frColourOut">0</output><input type="range" id="frColour" min="-100" max="100" step="5" value="0"></label>
+          </div>
+        </div>
         <fieldset class="st-seg">
           <legend class="st-legend">Look</legend>
           <div class="st-seg__row">
@@ -132,6 +149,10 @@
           </div>
         </fieldset>
         <p class="st-sub" id="photoNote">Poster: flat shapes in the photo's own colours. Until you choose a photo, the sample is a bunch of grapes.</p>
+        <div>
+          <label class="st-check"><input type="checkbox" id="dotsOn" checked aria-describedby="dotsHint"><span>Small dots in flat areas that need them</span></label>
+          <p class="st-field__hint" id="dotsHint">To a grainy camera, a wide flat area looks like noise. A few dots where modules meet let it read in full colour; without them, the pale colours go.</p>
+        </div>
       </div>
       <div id="wordsBox" class="st-stack" hidden>
         <label class="st-field"><span class="st-field__label">Words</span>
@@ -547,12 +568,14 @@
       <div>
         <p>A QR code holds more bits than a short link needs. Tessera chooses the spare bits, and the
           error-correction bits that follow from them, so that the dark modules fall on the picture. The picture is
-          made of the code's own modules; nothing is laid on top. It is arithmetic, not AI: the same link, picture,
+          made of the code's own modules; no picture is laid on top. It is arithmetic, not AI: the same link, picture,
           density and variant give the same code on any computer.</p>
-        <p>A photo is cut to a square, each module takes the average of the patch it covers, and the tones are
+        <p>A photo is cut to a square (the middle one, until you move or zoom it), each module takes the average of the patch it covers, and the tones are
           stretched end to end. Graphic splits them into dark and light; Portrait spreads the tones as the density
           of dark modules; Poster makes flat shapes. Portrait and Poster keep the photo's colours: a dark module is
-          its colour deepened only as far as a phone needs, a light module a pale tint of it.</p>
+          its colour deepened only as far as a phone needs, a light module a pale tint of it. Where a wide flat area
+          would look like noise to a grainy camera, small dots stand at the corners between modules. They draw nothing
+          of the picture; they give the camera a dark and a light to go by, so the colours can stay.</p>
         <p>It draws twelve variants and keeps the one that looks most like the picture (its likeness is the
           structural similarity of the two), as long as it passes every scan test. Shuffle draws twelve more; Keep
           looking draws 300 more in order and keeps the twelve best. Each variant has a number, so a code you like

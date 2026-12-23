@@ -323,6 +323,24 @@ fieldset > legend { margin-bottom: 8px; }
 .st-drop__files { font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .st-drop__files.is-error { color: var(--magenta-deep); font-weight: 640; }
 
+/* framing the photo: the square the code draws, with the code's corners on it; and its sliders */
+.qr-frame { display: grid; grid-template-columns: minmax(0, 240px) minmax(72px, 1fr); gap: 8px; align-items: end; }   /* the side is also where a finger scrolls past */
+.qr-crop { display: block; width: 100%; aspect-ratio: 1; height: auto; background: var(--hair); border: 2px solid var(--key); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.qr-crop.is-held { cursor: grabbing; }
+.qr-crop:focus-visible { outline: 3px solid var(--magenta); outline-offset: 0; box-shadow: none; }
+.qr-frame__side { display: grid; gap: 6px; justify-items: start; }
+.qr-frame__side .st-btn { padding: 0 2px; }
+.st-ranges { display: grid; gap: 10px 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5em), 1fr)); }
+.st-range { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: baseline; min-width: 0; }
+.st-range output { font-size: 12.5px; font-stretch: 85%; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.st-range input { grid-column: 1 / -1; }
+input[type="range"] { appearance: none; -webkit-appearance: none; width: 100%; min-width: 0; height: 24px; margin: 0; background: transparent; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: var(--key); }
+input[type="range"]::-moz-range-track { height: 2px; background: var(--key); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 20px; margin-top: -9px; background: var(--key); border: 2px solid var(--paper); box-shadow: 0 0 0 2px var(--key); }
+input[type="range"]::-moz-range-thumb { width: 10px; height: 18px; border-radius: 0; background: var(--key); border: 1px solid var(--paper); box-shadow: 0 0 0 2px var(--key); }
+input[type="range"]:focus-visible { outline: 3px solid var(--magenta); outline-offset: 2px; box-shadow: none; }
+
 /* swatches: the inks you can print with */
 .st-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .st-swatches label { position: relative; cursor: pointer; display: grid; justify-items: center; gap: 4px; font-size: 12.5px; font-stretch: 85%; color: var(--ink-2); }
@@ -393,5 +411,6 @@ fieldset > legend { margin-bottom: 8px; }
   .st-check, .st-radio { padding: 6px 0; }
   .st-check input, .st-radio input { width: 24px; height: 24px; }
   .st-details summary { min-height: 44px; }
+  input[type="range"] { height: 44px; }
   .ts-foot a, .ts-notes a { display: inline-block; padding: 12px 0; }
 }
