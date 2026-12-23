@@ -201,6 +201,9 @@ export function solveFreeBits(L, stream, target, promised = null) {
   return xbits;
 }
 
+// Bit rows are Int32Array, not Uint32Array: the same bits through every bitwise operation, but a word with its
+// top bit set stays a small integer to the JIT (as a Uint32 it is a double to Safari's JavaScriptCore, which
+// ran this solve six times slower for it).
 // promised (tests only): an array that receives the module of every bit the solver set to match
 // the target; whatever the mask, each of those modules must come out as the target asks.
 function solveBlock(L, blk, stream, target, xbits, promised) {
@@ -213,7 +216,7 @@ function solveBlock(L, blk, stream, target, xbits, promised) {
   if (nv === 0) return;
   const W = (nv + 31) >>> 5;
   const nRows = (dLen + eccLen) * 8;                                // block codeword bits: data, then ECC
-  const rows = new Uint32Array(nRows * W);
+  const rows = new Int32Array(nRows * W);            // bit rows as signed words: the same bits, kept in fast integers
   const base = new Uint8Array(nRows);                               // each bit's value with every free bit 0
 
   // Data bits: a free bit is its own variable; a fixed bit is a constant.
@@ -256,12 +259,22 @@ function solveBlock(L, blk, stream, target, xbits, promised) {
 
   // Gaussian elimination over GF(2), one row at a time. A row that is independent of those taken
   // so far can be met; one that is dependent is already decided by them.
-  const basis = new Uint32Array(nv * W), pivWord = new Int32Array(nv), pivBit = new Int32Array(nv);
+  const basis = new Int32Array(nv * W), pivWord = new Int32Array(nv), pivBit = new Int32Array(nv);
   const pivCol = new Int32Array(nv), bRhs = new Uint8Array(nv);
-  const r = new Uint32Array(W);
+  const nb = eliminate(Int32Array.from(order), rows, rhs, W, nv, basis, pivWord, pivBit, pivCol, bRhs, promised, pos);
+  const x = backSubstitute(nb, nv, W, basis, pivWord, pivBit, pivCol, bRhs);
+  for (let v = 0; v < nv; v++) xbits[s0 + vars[v]] = x[v];
+}
+
+// The two hot loops of the solve, each a small function of typed arrays only: an engine's top compiler
+// takes them whole (inside the long solveBlock, Safari's ran them five times slower).
+// Gaussian elimination: rows taken in order; returns how many became pivots.
+function eliminate(order, rows, rhs, W, nv, basis, pivWord, pivBit, pivCol, bRhs, promised, pos) {
+  const r = new Int32Array(W);
   let nb = 0;
-  for (const row of order) {
+  for (let i = 0; i < order.length; i++) {
     if (nb === nv) break;                                           // every free bit is decided
+    const row = order[i];
     let any = 0;
     for (let w = 0; w < W; w++) { r[w] = rows[row * W + w]; any |= r[w]; }
     if (!any) continue;                                             // a fixed bit: nothing to choose
@@ -282,8 +295,10 @@ function solveBlock(L, blk, stream, target, xbits, promised) {
     nb++;
     if (promised) promised.push(pos[row]);
   }
-
-  // Back-substitution, last pivot first; variables that are no row's pivot are 0.
+  return nb;
+}
+// Back-substitution, last pivot first; variables that are no row's pivot are 0.
+function backSubstitute(nb, nv, W, basis, pivWord, pivBit, pivCol, bRhs) {
   const x = new Uint8Array(nv);
   for (let kk = nb - 1; kk >= 0; kk--) {
     let acc = bRhs[kk];
@@ -299,7 +314,7 @@ function solveBlock(L, blk, stream, target, xbits, promised) {
     }
     x[pivCol[kk]] = acc;
   }
-  for (let v = 0; v < nv; v++) xbits[s0 + vars[v]] = x[v];
+  return x;
 }
 
 // The shaded solve: dot diffusion through the code's own constraints. A target with a tone (each module's
@@ -320,7 +335,7 @@ export function solveShaded(L, stream, target, promised = null) {
     const vars = [];
     for (let t = 0; t < dLen * 8; t++) if (stream.free[s0 + t]) vars.push(t);
     const nv = vars.length, W = Math.max(1, (nv + 31) >>> 5), nRows = (dLen + eccLen) * 8;
-    const rows = new Uint32Array(nRows * W), base = new Uint8Array(nRows);
+    const rows = new Int32Array(nRows * W), base = new Uint8Array(nRows);
     vars.forEach((t, v) => { rows[t * W + (v >>> 5)] |= 1 << (v & 31); });
     const baseBytes = new Array(dLen).fill(0);
     for (let t = 0; t < dLen * 8; t++) { base[t] = stream.val[s0 + t]; if (base[t]) baseBytes[t >>> 3] |= 0x80 >>> (t & 7); }
@@ -338,7 +353,7 @@ export function solveShaded(L, stream, target, promised = null) {
     const pos = new Int32Array(nRows);
     for (let t = 0; t < dLen + eccLen; t++) for (let i = 0; i < 8; i++) pos[t * 8 + i] = L.bitPos[cw[t] * 8 + i];
     return { s0, vars, nv, W, nRows, rows, base, pos, nb: 0,
-      basis: new Uint32Array(nv * W), pivWord: new Int32Array(nv), pivBit: new Int32Array(nv), pivCol: new Int32Array(nv), bRhs: new Uint8Array(nv) };
+      basis: new Int32Array(nv * W), pivWord: new Int32Array(nv), pivBit: new Int32Array(nv), pivCol: new Int32Array(nv), bRhs: new Uint8Array(nv) };
   });
   // one order for every row of every block: most important first, then the plain solve's tie-breaks
   const order = [];
@@ -357,17 +372,11 @@ export function solveShaded(L, stream, target, promised = null) {
   if (target.prev && target.hold) for (let p = 0; p < N; p++) thr[p] += target.prev[p] ? -target.hold : target.hold;
   const taken = new Uint8Array(N);
   for (let p = 0; p < N; p++) if (L.isFn[p]) taken[p] = 1;          // the fixed patterns take no tone
-  const r = new Uint32Array(Math.max(...sys.map((sy) => sy.W)));
+  const r = new Int32Array(Math.max(...sys.map((sy) => sy.W)));
   for (const [b, row] of order) {
     const sy = sys[b], W = sy.W, p = sy.pos[row];
-    let any = 0;
-    for (let w = 0; w < W; w++) { r[w] = sy.rows[row * W + w]; any |= r[w]; }
-    let S = 0;                                                        // the rows it depends on, per mask
-    if (any) for (let kk = 0; kk < sy.nb; kk++) {
-      if (r[sy.pivWord[kk]] & sy.pivBit[kk]) { const o = kk * W; for (let w = 0; w < W; w++) r[w] ^= sy.basis[o + w]; S ^= sy.bRhs[kk]; }
-    }
-    let pw = -1;
-    if (any) for (let w = 0; w < W; w++) if (r[w]) { pw = w; break; }
+    const red = reduce(r, sy.rows, row, W, sy.basis, sy.pivWord, sy.pivBit, sy.bRhs, sy.nb);
+    const S = red & 0xFF, pw = (red >> 8) - 1;                       // the rows it depends on, per mask; its first word
     const mask = L.maskBits[p];
     let dark;
     if (pw >= 0) {
@@ -397,20 +406,23 @@ export function solveShaded(L, stream, target, promised = null) {
   // back-substitution, as in the plain solve
   const xbits = new Uint8Array(L.dataCw * 8);
   for (const sy of sys) {
-    const xv = new Uint8Array(sy.nv);
-    for (let kk = sy.nb - 1; kk >= 0; kk--) {
-      let acc = sy.bRhs[kk];
-      const o = kk * sy.W;
-      for (let w = 0; w < sy.W; w++) {
-        let bits = sy.basis[o + w];
-        if (w === sy.pivWord[kk]) bits &= ~sy.pivBit[kk];
-        while (bits) { const bb = bits & -bits; acc ^= xv[w * 32 + (31 - Math.clz32(bb))]; bits ^= bb; }
-      }
-      xv[sy.pivCol[kk]] = acc;
-    }
+    const xv = backSubstitute(sy.nb, sy.nv, sy.W, sy.basis, sy.pivWord, sy.pivBit, sy.pivCol, sy.bRhs);
     for (let v = 0; v < sy.nv; v++) xbits[sy.s0 + sy.vars[v]] = xv[v];
   }
   return xbits;
+}
+// One row reduced against its block's pivots so far, as eliminate() does (r holds it after): the rows it
+// depends on, per mask, in the low eight bits; its first set word, plus one, above them (0: it depends).
+function reduce(r, rows, row, W, basis, pivWord, pivBit, bRhs, nb) {
+  let any = 0;
+  for (let w = 0; w < W; w++) { r[w] = rows[row * W + w]; any |= r[w]; }
+  let S = 0;
+  if (any) for (let kk = 0; kk < nb; kk++) {
+    if (r[pivWord[kk]] & pivBit[kk]) { const o = kk * W; for (let w = 0; w < W; w++) r[w] ^= basis[o + w]; S ^= bRhs[kk]; }
+  }
+  let pw = -1;
+  if (any) for (let w = 0; w < W; w++) if (r[w]) { pw = w; break; }
+  return ((pw + 1) << 8) | S;
 }
 
 // The solve, step by step, for "Watch it solve": the modules the link fixes (its own data bits), then

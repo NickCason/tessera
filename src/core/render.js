@@ -142,57 +142,73 @@ const R = 1.15, T = 0.6;                           // radius in modules, thresho
 function molten(n, border, cls, at, per, S) {     // S: samples per module (8; 4 for a draft)
   // The grid runs one module past the code on every side, where the field is zero, so every contour
   // closes inside it (a field still above T at the grid's edge would leave a contour open).
+  // Each colour's field is zero beyond its own modules, so it is built and traced only over the box they
+  // span (with a module of zero all round): the same sums in the same order, the same contours, the same
+  // coordinates to the last bit, at a fraction of the work of the whole grid for every colour.
   const M = 1, G = (n + 2 * M) * S + 1;
-  const classes = new Set();
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (at(r, c)) classes.add(cls[r * n + c]);
+  const box = new Map();                          // colour -> [r0, c0, r1, c1], its modules' extent
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (at(r, c)) {
+    const k = cls[r * n + c], b = box.get(k);
+    if (!b) box.set(k, [r, c, r, c]);
+    else { if (c < b[1]) b[1] = c; if (r > b[2]) b[2] = r; if (c > b[3]) b[3] = c; }
+  }
   const reach = Math.ceil(R * S);
-  for (const k of [...classes].sort((a, b) => a - b)) {
-    const F = new Float64Array(G * G);
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+  // A module's centre falls on a grid point (S is even), so its share of the field depends only on how far
+  // each point is from it: worked out once, as a list of offsets and values (the same numbers the sum
+  // would work out at every module). A box reaches far enough that no module's share is ever cut off.
+  const kern = [];
+  for (let oy = -reach; oy <= reach; oy++) for (let ox = -reach; ox <= reach; ox++) {
+    const dx = ox / S, dy = oy / S, q = 1 - (dx * dx + dy * dy) / (R * R);
+    if (q > 0) kern.push(oy, ox, q * q);
+  }
+  for (const k of [...box.keys()].sort((a, b) => a - b)) {
+    const [r0, c0, r1, c1] = box.get(k);
+    const x0 = Math.max(0, (c0 + M - 1) * S), y0 = Math.max(0, (r0 + M - 1) * S);
+    const x1 = Math.min(G - 1, (c1 + M + 2) * S), y1 = Math.min(G - 1, (r1 + M + 2) * S);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, F = new Float64Array(w * h);
+    const offs = new Int32Array(kern.length / 3), vals = new Float64Array(kern.length / 3);
+    for (let i = 0, j = 0; i < kern.length; i += 3, j++) { offs[j] = kern[i] * w + kern[i + 1]; vals[j] = kern[i + 2]; }
+    // each row's span of points the field reaches (outside it a row is all zero): the tracer looks only there
+    const lo = new Int32Array(h).fill(w), hi = new Int32Array(h).fill(-1);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
       if (!at(r, c) || cls[r * n + c] !== k) continue;
-      const cx = (c + 0.5 + M) * S, cy = (r + 0.5 + M) * S;
-      for (let gy = Math.max(0, Math.ceil(cy - reach)); gy <= Math.min(G - 1, Math.floor(cy + reach)); gy++) {
-        for (let gx = Math.max(0, Math.ceil(cx - reach)); gx <= Math.min(G - 1, Math.floor(cx + reach)); gx++) {
-          const dx = (gx - cx) / S, dy = (gy - cy) / S, q = 1 - (dx * dx + dy * dy) / (R * R);
-          if (q > 0) F[gy * G + gx] += q * q;
-        }
-      }
+      const py = (r + M) * S + S / 2 - y0, px = (c + M) * S + S / 2 - x0, base = py * w + px;
+      for (let j = 0; j < offs.length; j++) F[base + offs[j]] += vals[j];
+      for (let y = py - reach; y <= py + reach; y++) { if (px - reach < lo[y]) lo[y] = px - reach; if (px + reach > hi[y]) hi[y] = px + reach; }
     }
-    for (const pts of trace(F, G, G, T)) per[k].push({ t: 'poly', pts: pts.map((v) => border + v / S - M) });
+    for (const pts of traceBox(F, w, h, T, x0, y0, lo, hi)) per[k].push({ t: 'poly', pts: pts.map((v) => border + v / S - M) });
   }
 }
 
-// Marching squares: the closed contours of F >= T on a G x GY grid (G points a row), as point lists in
-// grid units. Saddles are split by the cell's mean. Each crossing is keyed by its grid edge, so contours
-// join exactly. The grid's edge must lie outside every contour (below T), or a contour stays open.
-export function trace(F, G, GY, T) {
-  const v = (x, y) => F[y * G + x];
-  const point = (key) => {
-    // key: horizontal edge (x,y)-(x+1,y) is 2*(y*G+x); vertical edge (x,y)-(x,y+1) is 2*(y*G+x)+1
-    const e = key >> 1, x = e % G, y = (e - x) / G;
-    if (key & 1) { const a = v(x, y), b = v(x, y + 1); return [x, y + (T - a) / (b - a)]; }
-    const a = v(x, y), b = v(x + 1, y); return [x + (T - a) / (b - a), y];
-  };
-  const next = new Map();                          // edge key -> the next edge key along a contour
-  const link = (a, b) => next.set(a, b);
+// trace() over a box of a larger grid whose corner is (x0, y0): the same contours as trace() over the whole
+// grid would give (its points in the whole grid's units, worked to the same bits). Rows are looked at only
+// where the field reaches (lo..hi: a cell with four zero corners has no edge to link), the links between
+// edges go in a typed array kept from one call to the next, and only the edges that have a link are
+// walked, in order: the order a Map's sorted keys gave, so every contour starts where it did.
+let linkBuf = new Int32Array(0);
+function traceBox(F, G, GY, T, x0, y0, lo, hi) {
+  if (linkBuf.length < 2 * G * GY) linkBuf = new Int32Array(2 * G * GY).fill(-1);
+  const next = linkBuf;
+  let keys = new Int32Array(1024), nk = 0;
+  const link = (a, b) => { next[a] = b; if (nk === keys.length) { const k2 = new Int32Array(nk * 2); k2.set(keys); keys = k2; } keys[nk++] = a; };
   for (let y = 0; y < GY - 1; y++) {
-    for (let x = 0; x < G - 1; x++) {
-      const tl = v(x, y) >= T, tr = v(x + 1, y) >= T, br = v(x + 1, y + 1) >= T, bl = v(x, y + 1) >= T;
-      const idx = (tl ? 8 : 0) | (tr ? 4 : 0) | (br ? 2 : 0) | (bl ? 1 : 0);
+    const xa = Math.max(0, Math.min(lo[y], lo[y + 1]) - 1), xb = Math.min(G - 2, Math.max(hi[y], hi[y + 1]) + 1);
+    for (let x = xa; x <= xb; x++) {
+      const a = F[y * G + x], b = F[y * G + x + 1], c = F[(y + 1) * G + x + 1], d = F[(y + 1) * G + x];
+      const idx = (a >= T ? 8 : 0) | (b >= T ? 4 : 0) | (c >= T ? 2 : 0) | (d >= T ? 1 : 0);
       if (idx === 0 || idx === 15) continue;
-      const top = 2 * (y * G + x), bottom = 2 * ((y + 1) * G + x), left = 2 * (y * G + x) + 1, right = 2 * (y * G + x + 1) + 1;
-      const mid = () => (v(x, y) + v(x + 1, y) + v(x + 1, y + 1) + v(x, y + 1)) / 4 >= T;
+      const top = 2 * (y * G + x), bottom = 2 * ((y + 1) * G + x), left = top + 1, right = 2 * (y * G + x + 1) + 1;
       switch (idx) {
         case 1: link(left, bottom); break;
         case 2: link(bottom, right); break;
         case 3: link(left, right); break;
         case 4: link(right, top); break;
-        case 5: if (mid()) { link(left, top); link(right, bottom); } else { link(left, bottom); link(right, top); } break;
+        case 5: if ((a + b + c + d) / 4 >= T) { link(left, top); link(right, bottom); } else { link(left, bottom); link(right, top); } break;
         case 6: link(bottom, top); break;
         case 7: link(left, top); break;
         case 8: link(top, left); break;
         case 9: link(top, bottom); break;
-        case 10: if (mid()) { link(top, right); link(bottom, left); } else { link(top, left); link(bottom, right); } break;
+        case 10: if ((a + b + c + d) / 4 >= T) { link(top, right); link(bottom, left); } else { link(top, left); link(bottom, right); } break;
         case 11: link(top, right); break;
         case 12: link(right, left); break;
         case 13: link(right, bottom); break;
@@ -200,16 +216,36 @@ export function trace(F, G, GY, T) {
       }
     }
   }
+  const starts = keys.subarray(0, nk).sort();
   const loops = [];
-  const seen = new Set();
-  for (const start of [...next.keys()].sort((a, b) => a - b)) {
-    if (seen.has(start)) continue;
+  for (let i = 0; i < nk; i++) {
+    const start = starts[i];
+    if (next[start] < 0) continue;                 // walked already (marked -2) or never linked
     const pts = [];
     let k = start;
-    while (k !== undefined && !seen.has(k)) { seen.add(k); const [px, py] = point(k); pts.push(px, py); k = next.get(k); }
+    while (k >= 0 && next[k] !== -2) {
+      const e = k >> 1, x = e % G, y = (e - x) / G, X = x + x0, Y = y + y0;
+      if (k & 1) { const p = F[y * G + x], q = F[(y + 1) * G + x]; pts.push(X, Y + (T - p) / (q - p)); }
+      else { const p = F[y * G + x], q = F[y * G + x + 1]; pts.push(X + (T - p) / (q - p), Y); }
+      const to = next[k];
+      if (to === -1) break;                        // an open end (never at the grid's zero edge): stop there
+      next[k] = -2;
+      k = to;
+    }
     if (pts.length >= 6) loops.push(pts);
   }
+  for (let i = 0; i < nk; i++) next[starts[i]] = -1;  // the buffer back to empty for the next call
+  if (linkBuf.length > 1 << 22) linkBuf = new Int32Array(0);   // a whole fine grid's (a DXF): not kept
   return loops;
+}
+
+// Marching squares: the closed contours of F >= T on a G x GY grid (G points a row), as point lists in
+// grid units. Saddles are split by the cell's mean. Each crossing is keyed by its grid edge, so contours
+// join exactly. The grid's edge must lie outside every contour (below T), or a contour stays open.
+export function trace(F, G, GY, T) {
+  // the whole grid, every row looked at: traceBox with no box (its links in a typed array, not a Map)
+  const lo = new Int32Array(GY).fill(0), hi = new Int32Array(GY).fill(G - 1);
+  return traceBox(F, G, GY, T, 0, 0, lo, hi);
 }
 
 // ---------------------------------------------------------------------------------------------
